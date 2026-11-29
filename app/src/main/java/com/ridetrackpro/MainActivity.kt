@@ -1,6 +1,7 @@
 package com.ridetrackpro
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
@@ -453,6 +454,24 @@ class MainActivity : Activity(), SensorEventListener {
     private fun showHistory() {
         val list = column()
         val rides = Store.all(this).filter { it.start != TrackingService.ride?.start }
+        if (rides.isNotEmpty()) {
+            val now = System.currentTimeMillis()
+            val day = 86_400_000L
+            fun summary(title: String, from: Long, to: Long): String {
+                val part = rides.filter { it.start in from until to }
+                val load = part.sumOf { Analysis.score(it) ?: 0 }
+                return "$title: ${part.size} sürüş, ${number(part.sumOf { it.meters } / 1000, 1)} km, yük $load"
+            }
+            val totals = text(
+                summary("Son 7 gün", now - 7 * day, now + day) + "\n" +
+                    summary("Önceki 7 gün", now - 14 * day, now - 7 * day) + "\n" +
+                    "Toplam: ${number(rides.sumOf { it.meters } / 1000, 1)} km  •  En uzun: ${number(rides.maxOf { it.meters } / 1000, 1)} km",
+                13f
+            )
+            totals.background = card("#1B2740")
+            totals.setPadding(dp(12), dp(14), dp(12), dp(14))
+            list.addView(totals, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        }
         if (rides.isEmpty()) list.addView(text("Henüz kayıt yok", 16f, "#8A8F99"))
         rides.forEachIndexed { i, r ->
             val item = button("${dateOf(r)}\n${number(r.meters / 1000, 2)} km  •  ${duration(r.seconds)}", "#15171C") { showDetail(r) }
@@ -467,6 +486,27 @@ class MainActivity : Activity(), SensorEventListener {
         val page = column()
         page.addView(text(dateOf(r), 16f))
         page.addView(text("${number(r.meters / 1000, 2)} km  •  ${duration(r.seconds)}\nOrtalama ${number(r.avgKmh, 1)}  •  En yüksek ${number(r.maxKmh, 1)} km/sa", 14f, "#8A8F99"))
+        Analysis.score(r)?.let { s ->
+            val label = text("", 18f)
+            label.background = card("#15171C")
+            label.setPadding(dp(8), dp(8), dp(8), dp(8))
+            page.addView(label)
+            ValueAnimator.ofInt(0, s).apply {
+                duration = 900
+                addUpdateListener { label.text = "SÜRÜŞ YÜKÜ  ${it.animatedValue}/100  •  ${Analysis.level(s)}" }
+                start()
+            }
+        }
+        page.addView(button("ÖZET VE KARŞILAŞTIRMA", "#15171C") {
+            AlertDialog.Builder(this)
+                .setTitle("Sürüş özeti")
+                .setMessage(
+                    "${number(r.meters / 1000, 2)} km, ${duration(r.seconds)}, ${Analysis.stops(r)} duraklama\n\n" +
+                        Analysis.compare(r, Store.all(this)) +
+                        "\n\nPuan mesafe, süre, tırmanış, tempo ve dur-kalktan hesaplanır. Tıbbi bir ölçüm değildir."
+                )
+                .setPositiveButton("Tamam", null).show()
+        })
         page.addView(text("Tırmanış ${number(r.ascent, 0)} m  •  İniş ${number(r.descent, 0)} m  •  Sarsıntı ${r.jolts}", 13f, "#8A8F99"))
         if (r.vehicle.isNotEmpty()) page.addView(text(r.vehicle, 12f, "#8A8F99"))
         if (r.weather.isNotEmpty()) page.addView(text(r.weather, 12f, "#8A8F99"))
@@ -483,7 +523,8 @@ class MainActivity : Activity(), SensorEventListener {
             m.overlays.add(line)
             m.controller.setCenter(route.first())
         }
-        page.addView(m, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        m.setOnTouchListener { v, _ -> v.parent.requestDisallowInterceptTouchEvent(true); false }
+        page.addView(m, LinearLayout.LayoutParams(MATCH_PARENT, dp(320)))
         page.addView(text("© OpenStreetMap katkıda bulunanlar", 10f, "#8A8F99"))
         if (r.points.size > 1) addReplay(page, m, r)
         val actions = row()
@@ -494,7 +535,7 @@ class MainActivity : Activity(), SensorEventListener {
                 .setNegativeButton("Vazgeç", null).show()
         }, cell())
         page.addView(actions)
-        show(page)
+        show(ScrollView(this).apply { addView(page) })
         map = m
         m.onResume()
     }
