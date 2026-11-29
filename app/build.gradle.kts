@@ -9,8 +9,8 @@ android {
         applicationId = "com.ridetrackpro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "1.4"
+        versionCode = 16
+        versionName = "1.5"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -22,6 +22,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("org.osmdroid:osmdroid-android:6.1.20")
     implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("com.google.mediapipe:tasks-vision:0.10.14")
     val camerax = "1.4.1"
     for (part in listOf("camera2", "lifecycle", "video", "view", "effects")) {
         implementation("androidx.camera:camera-$part:$camerax")

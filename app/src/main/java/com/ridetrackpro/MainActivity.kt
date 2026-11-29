@@ -38,9 +38,11 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import org.osmdroid.config.Configuration
+import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
 import java.io.File
@@ -57,6 +59,7 @@ class MainActivity : Activity(), SensorEventListener {
     private var stopButton: TextView? = null
     private var map: MapView? = null
     private var signal: TextView? = null
+    private var way: TextView? = null
     private var compass: TextView? = null
     private var extras: List<TextView> = emptyList()
     private var weatherText = "HAVA DURUMUNU GÖSTER"
@@ -138,6 +141,7 @@ class MainActivity : Activity(), SensorEventListener {
         map?.onPause()
         map = null
         signal = null
+        way = null
         compass = null
         liveLine = null
         liveMarker = null
@@ -176,6 +180,13 @@ class MainActivity : Activity(), SensorEventListener {
         page.addView(switches)
         val g = GaugeView(this)
         g.analog = analog
+        val guide = text("", 18f, "#7FB2FF")
+        page.addView(guide)
+        guide.setOnClickListener {
+            if (Destination.get(this) != null) AlertDialog.Builder(this).setMessage("Hedef silinsin mi?")
+                .setPositiveButton("Sil") { _, _ -> Destination.clear(this); showRide() }
+                .setNegativeButton("Vazgeç", null).show()
+        }
         val stage = FrameLayout(this)
         var live: MapView? = null
         var track: Polyline? = null
@@ -187,6 +198,17 @@ class MainActivity : Activity(), SensorEventListener {
             if (TrackingService.ride == null && lastPlace() == null) m.controller.setZoom(6.0)
             track = routeLine()
             dot = positionMarker(m)
+            val goal = Destination.get(this)?.let { roughMarker(m, GeoPoint(it.first, it.second), "#EF4444", 22) }
+            goal?.let { m.overlays.add(it) }
+            // Haritaya uzun basınca hedef seçilir
+            m.overlays.add(MapEventsOverlay(object : MapEventsReceiver {
+                override fun singleTapConfirmedHelper(p: GeoPoint) = false
+                override fun longPressHelper(p: GeoPoint): Boolean {
+                    Destination.set(this@MainActivity, p.latitude, p.longitude)
+                    showRide()
+                    return true
+                }
+            }))
             m.overlays.add(track)
             m.overlays.add(dot)
             stage.addView(m)
@@ -254,6 +276,7 @@ class MainActivity : Activity(), SensorEventListener {
         show(page)
         gauge = g
         signal = quality
+        way = guide
         compass = heading
         extras = more
         stats = values
@@ -426,6 +449,13 @@ class MainActivity : Activity(), SensorEventListener {
                 m.mapOrientation = -out[1]
             }
             m.invalidate()
+        }
+        val target = Destination.guide(this)
+        way?.text = when {
+            Destination.get(this) == null -> if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("map", false)) "Hedef için haritaya uzun basın" else ""
+            target == null -> "Hedef seçildi • yön için sürüşü başlatın"
+            target.first == null -> "Hedefe ${Destination.distanceText(target.second)} (kuş uçuşu) • yön için hareket edin"
+            else -> "${Destination.arrow(target.first!!)}  Hedefe ${Destination.distanceText(target.second)} (kuş uçuşu)"
         }
         extras[0].text = TrackingService.altitude?.let { number(it, 0) } ?: "–"
         extras[1].text = TrackingService.slope?.let { "%" + number(it, 0) } ?: "–"

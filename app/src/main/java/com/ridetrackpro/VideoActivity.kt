@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.RectF
 import android.os.Build
@@ -28,6 +29,7 @@ import androidx.activity.ComponentActivity
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
 import androidx.camera.core.ViewPort
@@ -48,11 +50,18 @@ import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.min
 
 /** Kamera görüntüsünün sol üst köşesine sürüş bilgilerini yazarak video kaydeder. */
 class VideoActivity : ComponentActivity() {
     private class Info(val speed: String, val distance: String, val small: List<String>)
+
+    @Volatile private var found: List<Found> = emptyList()
+    @Volatile private var arrow: Pair<Float, String>? = null
+    @Volatile private var vision = true
+    private val analyzer = Executors.newSingleThreadExecutor()
+    private var detector: Detector? = null
 
     @Volatile private var info = Info("0 km/sa", "0.00 km", emptyList())
     private val handler = Handler(Looper.getMainLooper())
@@ -66,6 +75,9 @@ class VideoActivity : ComponentActivity() {
     private val refresh = object : Runnable {
         override fun run() {
             info = snapshot()
+            arrow = Destination.guide(this@VideoActivity)?.let { g ->
+                g.first?.let { it to Destination.distanceText(g.second) }
+            }
             handler.postDelayed(this, 500)
         }
     }
@@ -122,6 +134,15 @@ class VideoActivity : ComponentActivity() {
         val top = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
         top.bottomMargin = (110 * resources.displayMetrics.density).toInt()
         root.addView(ride, top)
+        val eye = Button(this).apply { text = "NESNE TANIMA: AÇIK" }
+        eye.setOnClickListener {
+            vision = !vision
+            found = emptyList()
+            eye.text = if (vision) "NESNE TANIMA: AÇIK" else "NESNE TANIMA: KAPALI"
+        }
+        val corner = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END)
+        corner.topMargin = (40 * resources.displayMetrics.density).toInt()
+        root.addView(eye, corner)
         setContentView(root)
 
         val wanted = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
@@ -175,13 +196,47 @@ class VideoActivity : ComponentActivity() {
                     matrix.postRotate(-frame.rotationDegrees.toFloat())
                     matrix.postTranslate(crop.exactCenterX(), crop.exactCenterY())
                     canvas.setMatrix(matrix)
+                    drawFound(canvas, width, height)
+                    drawArrow(canvas, width, height)
                     drawInfo(canvas, min(width, height))
                     true
                 }
                 val port = ViewPort.Builder(Rational(9, 16), Surface.ROTATION_0).build()
                 val group = UseCaseGroup.Builder().setViewPort(port).addUseCase(view).addUseCase(video).addEffect(overlay).build()
+                val analysis = ImageAnalysis.Builder()
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                            .build()
+                    ).build()
+                analysis.setAnalyzer(analyzer) { frame ->
+                    try {
+                        if (vision) {
+                            val engine = detector ?: Detector(applicationContext).also { detector = it }
+                            val result = engine.detect(frame)
+                            if (vision) found = result
+                        }
+                    } catch (e: Throwable) {
+                        vision = false
+                        found = emptyList()
+                        handler.post { toast("Nesne tanıma bu telefonda çalışmadı: ${e.javaClass.simpleName}") }
+                    } finally {
+                        frame.close()
+                    }
+                }
                 provider.unbindAll()
-                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group)
+                val withVision = UseCaseGroup.Builder().setViewPort(port).addUseCase(view)
+                    .addUseCase(video).addUseCase(analysis).addEffect(overlay).build()
+                try {
+                    provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, withVision)
+                } catch (e: IllegalArgumentException) {
+                    // Bazı telefonlar üç akışı birden desteklemez: tanıma olmadan devam et
+                    provider.unbindAll()
+                    provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group)
+                    toast("Bu telefonda nesne tanıma kullanılamıyor")
+                }
                 effect = overlay
                 capture = video
                 button.isEnabled = true
@@ -189,6 +244,46 @@ class VideoActivity : ComponentActivity() {
                 toast("Kamera açılamadı: ${e.message}")
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun drawFound(canvas: Canvas, width: Float, height: Float) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.textSize = width * 0.035f
+        for (item in found) {
+            val b = RectF(item.box.left * width, item.box.top * height, item.box.right * width, item.box.bottom * height)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = width * 0.006f
+            paint.color = Color.parseColor("#FFB020")
+            canvas.drawRect(b, paint)
+            paint.style = Paint.Style.FILL
+            canvas.drawText(item.label, b.left, maxOf(b.top - width * 0.012f, paint.textSize), paint)
+        }
+    }
+
+    private fun drawArrow(canvas: Canvas, width: Float, height: Float) {
+        val (angle, distance) = arrow ?: return
+        val size = width * 0.11f
+        val x = width / 2
+        val y = height * 0.68f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val shape = Path().apply {
+            moveTo(0f, -size)
+            lineTo(size * 0.75f, size * 0.7f)
+            lineTo(0f, size * 0.3f)
+            lineTo(-size * 0.75f, size * 0.7f)
+            close()
+        }
+        canvas.save()
+        canvas.translate(x, y)
+        canvas.rotate(angle)
+        paint.color = Color.parseColor("#DD3E8BFF")
+        canvas.drawPath(shape, paint)
+        canvas.restore()
+        paint.color = Color.WHITE
+        paint.textAlign = Paint.Align.CENTER
+        paint.textSize = width * 0.045f
+        paint.setShadowLayer(6f, 0f, 0f, Color.BLACK)
+        canvas.drawText("Hedef $distance (kuş uçuşu)", x, y + size * 1.6f, paint)
     }
 
     private fun drawInfo(canvas: Canvas, base: Float) {
@@ -261,6 +356,8 @@ class VideoActivity : ComponentActivity() {
 
     override fun onDestroy() {
         effect?.close()
+        analyzer.execute { detector?.close() }
+        analyzer.shutdown()
         drawThread.quitSafely()
         super.onDestroy()
     }

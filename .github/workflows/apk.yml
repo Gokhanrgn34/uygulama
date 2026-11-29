@@ -9,6 +9,10 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.9" }
+      - name: Nesne tanıma modelini indir
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fsSL -o app/src/main/assets/model.tflite https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite
       - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:

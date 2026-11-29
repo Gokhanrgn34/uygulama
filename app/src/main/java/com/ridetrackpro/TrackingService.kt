@@ -37,6 +37,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         var speedKmh = 0.0
         var accuracy: Float? = null
         var fixAt = 0L
+        var bearing: Float? = null
         var altitude: Double? = null
         var slope: Double? = null
     }
@@ -137,6 +138,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         if (!barometer && location.hasAltitude()) height(location.altitude, 0.1, 8.0)
         speedKmh = if (location.hasSpeed() && location.speed > 0.7f) location.speed * 3.6 else 0.0
         warnIfFast()
+        if (speedKmh > 3 && location.hasBearing()) bearing = location.bearing
         val previous = last
         if (previous == null) {
             last = location
@@ -241,6 +243,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         ride = null
         speedKmh = 0.0
         accuracy = null
+        bearing = null
         super.onDestroy()
     }
 }
