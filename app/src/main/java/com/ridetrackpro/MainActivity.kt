@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.location.Location
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -56,6 +57,7 @@ class MainActivity : Activity(), SensorEventListener {
     private var weatherText = "HAVA DURUMUNU GÖSTER"
     private var replay: Runnable? = null
     private var liveLine: Polyline? = null
+    private var sosDialog: AlertDialog? = null
     private var liveMarker: Marker? = null
     private var exportStart = 0L
     private val refresh = object : Runnable {
@@ -89,7 +91,7 @@ class MainActivity : Activity(), SensorEventListener {
             sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
         }
     }
-    override fun onPause() { getSystemService(SensorManager::class.java).unregisterListener(this); stopReplay(); handler.removeCallbacks(refresh); map?.onPause(); super.onPause() }
+    override fun onPause() { sosDialog?.dismiss(); getSystemService(SensorManager::class.java).unregisterListener(this); stopReplay(); handler.removeCallbacks(refresh); map?.onPause(); super.onPause() }
 
     private fun column() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -228,6 +230,9 @@ class MainActivity : Activity(), SensorEventListener {
         val stop = button("BİTİR", "#B3303A") { send(TrackingService.STOP) }
         actions.addView(start, cell())
         actions.addView(stop, cell())
+        val sos = button("SOS", "#E0202E") { startSos() }
+        sos.setOnLongClickListener { askContact(); true }
+        actions.addView(sos, cell())
         page.addView(actions)
         show(page)
         gauge = g
@@ -310,6 +315,71 @@ class MainActivity : Activity(), SensorEventListener {
         val manager = getSystemService(LocationManager::class.java)
         return manager.getProviders(true).mapNotNull { manager.getLastKnownLocation(it) }
             .maxByOrNull { it.time }?.let { GeoPoint(it.latitude, it.longitude) }
+    }
+
+    private fun sosPrefs() = getSharedPreferences("sos", MODE_PRIVATE)
+
+    private fun askContact() {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_PHONE
+            hint = "05xx xxx xx xx"
+            setText(sosPrefs().getString("phone", ""))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Acil durum kişisi")
+            .setMessage("Numara yalnızca bu telefonda saklanır. Boş bırakırsanız paylaşım menüsü açılır. Sonradan değiştirmek için SOS'a basılı tutun.")
+            .setView(input)
+            .setPositiveButton("Kaydet") { _, _ -> sosPrefs().edit().putString("phone", input.text.toString().trim()).apply() }
+            .setNegativeButton("Vazgeç", null)
+            .show()
+    }
+
+    /** 5 saniyelik iptal süresi sonunda mesaj hazırlanır; göndermeyi kullanıcı yapar. */
+    private fun startSos() {
+        if (!sosPrefs().contains("phone")) { askContact(); return }
+        var left = 5
+        var countdown: Runnable? = null
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("SOS")
+            .setMessage("$left saniye içinde mesaj hazırlanacak")
+            .setPositiveButton("Şimdi") { _, _ -> sendSos() }
+            .setNegativeButton("İPTAL", null)
+            .create()
+        val step = object : Runnable {
+            override fun run() {
+                left--
+                if (left <= 0) { dialog.dismiss(); sendSos() }
+                else { dialog.setMessage("$left saniye içinde mesaj hazırlanacak"); handler.postDelayed(this, 1000) }
+            }
+        }
+        countdown = step
+        dialog.setOnDismissListener { countdown?.let { handler.removeCallbacks(it) }; sosDialog = null }
+        sosDialog = dialog
+        dialog.show()
+        handler.postDelayed(step, 1000)
+    }
+
+    private fun sendSos() {
+        val here = if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            val manager = getSystemService(LocationManager::class.java)
+            manager.getProviders(true).mapNotNull { manager.getLastKnownLocation(it) }.maxByOrNull { it.time }
+        } else null
+        val message = if (here == null) "ACİL DURUM! Yardıma ihtiyacım var. Konumum alınamadı." else {
+            val time = SimpleDateFormat("d.MM HH:mm", Locale.US).format(Date(here.time))
+            String.format(
+                Locale.US,
+                "ACİL DURUM! Yardıma ihtiyacım var. Son konumum (%s): https://maps.google.com/?q=%.6f,%.6f",
+                time, here.latitude, here.longitude
+            )
+        }
+        val phone = sosPrefs().getString("phone", "") ?: ""
+        val intent = if (phone.isNotEmpty()) {
+            Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", phone, null)).putExtra("sms_body", message)
+        } else {
+            Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, message), "Konumu paylaş")
+        }
+        runCatching { startActivity(intent) }
+            .onFailure { Toast.makeText(this, "Mesaj uygulaması açılamadı", Toast.LENGTH_LONG).show() }
     }
 
     private fun duration(s: Long) = String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
