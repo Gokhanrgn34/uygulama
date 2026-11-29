@@ -179,7 +179,11 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             val force = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
             val now = SystemClock.elapsedRealtime()
             // Yalnızca hareket hâlindeyken, saniyede en fazla bir sarsıntı say
-            if (force > 12f && speedKmh > 5 && now - joltAt > 1000) { r.jolts++; joltAt = now }
+            if (force > 12f && speedKmh > 5 && now - joltAt > 1000) {
+                r.jolts++
+                joltAt = now
+                last?.let { r.rough.add(Point(it.latitude, it.longitude)) }
+            }
         }
     }
 

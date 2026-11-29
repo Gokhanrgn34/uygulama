@@ -463,6 +463,46 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun dateOf(r: Ride) = SimpleDateFormat("d MMMM yyyy, HH:mm", Locale("tr", "TR")).format(Date(r.start))
 
+    private fun roughMarker(m: MapView, place: GeoPoint, color: String) = Marker(m).apply {
+        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+        icon = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(color))
+            setSize(dp(12), dp(12))
+        }
+        setInfoWindow(null)
+        position = place
+    }
+
+    /** 20 m içindeki sarsıntıları birleştirir; farklı sürüşlerde tekrarlanan yer daha güvenilirdir. */
+    private fun showRoads() {
+        val spots = mutableListOf<Pair<GeoPoint, MutableSet<Long>>>()
+        Store.all(this).forEach { r ->
+            r.rough.forEach { p ->
+                val place = GeoPoint(p.lat, p.lon)
+                val near = spots.firstOrNull { it.first.distanceToAsDouble(place) < 20 }
+                if (near != null) near.second.add(r.start) else spots.add(place to mutableSetOf(r.start))
+            }
+        }
+        val page = column()
+        val repeated = spots.count { it.second.size > 1 }
+        page.addView(text("Yol kalitesi", 18f))
+        page.addView(text(
+            if (spots.isEmpty()) "Henüz sarsıntı kaydı yok" else
+                "Kırmızı: birden çok sürüşte ($repeated)  •  Sarı: tek sürüşte (${spots.size - repeated})\nKesin çukur tespiti değildir.",
+            12f, "#8A8F99"
+        ))
+        val m = newMap()
+        spots.forEach { m.overlays.add(roughMarker(m, it.first, if (it.second.size > 1) "#FF3B47" else "#FFB020")) }
+        m.controller.setZoom(if (spots.isEmpty()) 6.0 else 15.0)
+        m.controller.setCenter(spots.lastOrNull()?.first ?: lastPlace() ?: GeoPoint(39.0, 35.0))
+        page.addView(m, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        page.addView(text("© OpenStreetMap katkıda bulunanlar", 10f, "#8A8F99"))
+        show(page)
+        map = m
+        m.onResume()
+    }
+
     private fun showVehicle() {
         val saved = Vehicle.load(this)
         val page = column()
@@ -702,6 +742,7 @@ class MainActivity : Activity(), SensorEventListener {
             startActivityForResult(intent, 5)
         }, cell())
         list.addView(tools)
+        list.addView(button("YOL KALİTESİ HARİTASI", "#15171C") { showRoads() })
         show(ScrollView(this).apply { addView(list) })
     }
 
@@ -749,6 +790,7 @@ class MainActivity : Activity(), SensorEventListener {
         m.setOnTouchListener { v, _ -> v.parent.requestDisallowInterceptTouchEvent(true); false }
         page.addView(m, LinearLayout.LayoutParams(MATCH_PARENT, dp(320)))
         page.addView(text("© OpenStreetMap katkıda bulunanlar", 10f, "#8A8F99"))
+        r.rough.forEach { m.overlays.add(roughMarker(m, GeoPoint(it.lat, it.lon), "#FFB020")) }
         if (r.points.size > 1) addReplay(page, m, r)
         val actions = row()
         actions.addView(button("GPX KAYDET", "#15171C") { export(r) }, cell())

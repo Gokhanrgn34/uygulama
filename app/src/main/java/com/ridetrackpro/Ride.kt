@@ -25,10 +25,12 @@ class Ride(val start: Long) {
     var weather = ""
     var vehicle = ""
     val points = mutableListOf<Point>()
+    val rough = mutableListOf<Point>()
     val avgKmh get() = if (seconds > 0) meters / seconds * 3.6 else 0.0
 
     fun toJson(): JSONObject = JSONObject()
         .put("start", start).put("seconds", seconds).put("meters", meters).put("max", maxKmh)
+        .put("rough", JSONArray(rough.map { JSONArray().put(it.lat).put(it.lon) }))
         .put("ascent", ascent).put("descent", descent).put("jolts", jolts).put("weather", weather).put("vehicle", vehicle)
         .put("points", JSONArray(points.map { JSONArray().put(it.lat).put(it.lon).put(it.time).put(it.kmh).put(it.alt ?: JSONObject.NULL)
             .put(it.meters).put(it.seconds).put(it.accuracy).put(it.slope ?: JSONObject.NULL) }))
@@ -43,6 +45,12 @@ class Ride(val start: Long) {
             jolts = o.optInt("jolts")
             weather = o.optString("weather")
             vehicle = o.optString("vehicle")
+            o.optJSONArray("rough")?.let { list ->
+                for (i in 0 until list.length()) {
+                    val p = list.getJSONArray(i)
+                    rough.add(Point(p.getDouble(0), p.getDouble(1)))
+                }
+            }
             val a = o.getJSONArray("points")
             for (i in 0 until a.length()) {
                 val p = a.getJSONArray(i)
