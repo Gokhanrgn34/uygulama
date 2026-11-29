@@ -117,7 +117,7 @@ class MainActivity : Activity(), SensorEventListener {
         bar.addView(icon("HUD") { startActivity(Intent(this, HudActivity::class.java)) }, gap())
         val middle: TextView = if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("clock", true)) {
             TextClock(this).apply { format24Hour = "HH:mm"; format12Hour = "HH:mm"; textSize = 18f; gravity = Gravity.CENTER; setTextColor(Theme.color("#FFFFFF")) }
-        } else text("RIDETRACK", 14f, "#8A8F99")
+        } else text("SCOOTER GPS", 14f, "#8A8F99")
         bar.addView(middle, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         bar.addView(icon("⋮") { showSettings() })
         root.addView(bar)
@@ -705,7 +705,7 @@ class MainActivity : Activity(), SensorEventListener {
     }.getOrNull() ?: "adres alınamadı"
 
     private fun shareRide(r: Ride, addresses: String) {
-        val summary = "RideTrack Pro sürüşü\n${dateOf(r)}\n${number(r.meters / 1000, 2)} km  •  ${duration(r.seconds)}\n" +
+        val summary = "Scooter GPS Navigasyon ve Anlık Hareket Kayıtları\n${dateOf(r)}\n${number(r.meters / 1000, 2)} km  •  ${duration(r.seconds)}\n" +
             "Ortalama ${number(r.avgKmh, 1)} km/sa  •  En yüksek ${number(r.maxKmh, 1)} km/sa"
         val choices = arrayOf("Yalnızca özet (konum yok)", "Özet + adresler", "Özet + rota dosyası (GPX)")
         AlertDialog.Builder(this)
@@ -1275,8 +1275,17 @@ class MainActivity : Activity(), SensorEventListener {
         section("HAKKINDA")
         item("⭐ Beni değerlendir", "") { openStore() }
         item("💬 Yorum yap", "Google Play sayfasında") { openStore() }
-        item("🔒 Gizlilik politikası", "") { openMaps("https://github.com/Gokhanrgn34/uygulama/blob/main/PRIVACY.md") }
-        page.addView(text("RideTrack Pro ${packageManager.getPackageInfo(packageName, 0).versionName}\nGeliştirici: Gökhan Ergün\n© 2026 Gökhanrgn", 13f, "#8A8F99"), spaced(20))
+        item("🔒 Gizlilik politikası", "") {
+            AlertDialog.Builder(this)
+                .setMessage(assets.open("privacy.txt").bufferedReader().use { it.readText() })
+                .setPositiveButton("Kapat", null).show()
+        }
+        item("✉ İletişim", "gkhnrgn@gmail.com") {
+            val mail = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:gkhnrgn@gmail.com"))
+            runCatching { startActivity(mail) }
+                .onFailure { Toast.makeText(this, "E-posta uygulaması bulunamadı", Toast.LENGTH_LONG).show() }
+        }
+        page.addView(text("Scooter GPS Navigasyon ve Anlık Hareket Kayıtları\nSürüm ${packageManager.getPackageInfo(packageName, 0).versionName}\nGeliştirici: Gökhan Ergün\n© 2026 Gökhanrgn", 13f, "#8A8F99"), spaced(20))
         show(ScrollView(this).apply { addView(page) })
     }
 

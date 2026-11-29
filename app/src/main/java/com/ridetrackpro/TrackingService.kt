@@ -114,7 +114,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         manager.createNotificationChannel(NotificationChannel("ride", "Sürüş kaydı", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val note = Notification.Builder(this, "ride")
-            .setContentTitle("RideTrack Pro")
+            .setContentTitle("Scooter GPS Navigasyon")
             .setContentText("Sürüş kaydediliyor")
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setContentIntent(open)

@@ -16,7 +16,7 @@
     </queries>
     <uses-permission android:name="android.permission.VIBRATE" />
     <application
-        android:label="RideTrack Pro"
+        android:label="Scooter GPS Navigasyon ve Anlık Hareket Kayıtları"
         android:icon="@drawable/icon"
         android:allowBackup="true"
         android:theme="@style/App">

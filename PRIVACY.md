@@ -1,4 +1,4 @@
-# RideTrack Pro Gizlilik Politikası
+# Scooter GPS Navigasyon ve Anlık Hareket Kayıtları - Gizlilik Politikası
 
 Son güncelleme: 29 Kasım 2026 — Geliştirici: Gökhan Ergün (Gökhanrgn)
 
@@ -23,4 +23,4 @@ Yalnızca video ekranında kullanılır. Video ve olay fotoğrafları galerinize
 Paylaşım yalnızca sizin işleminizle olur. Kayıtları uygulamadan silebilir veya uygulamayı kaldırarak cihazdaki verileri temizleyebilirsiniz. Dışa aktardığınız dosyalar ve galerideki videolar ayrıca silinmelidir.
 
 ## İletişim
-https://github.com/Gokhanrgn34/uygulama/issues
+E-posta: gkhnrgn@gmail.com
