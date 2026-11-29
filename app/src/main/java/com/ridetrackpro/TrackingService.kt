@@ -15,6 +15,8 @@ import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -51,6 +53,8 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
     private var activeMillis = 0L
     private var tickAt = 0L
     private var savedAt = 0L
+    private var warnedAt = 0L
+    private var tone: ToneGenerator? = null
     private val tick = object : Runnable {
         override fun run() {
             val r = ride ?: return
@@ -132,6 +136,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         if (paused || location.accuracy > 30f) return
         if (!barometer && location.hasAltitude()) height(location.altitude, 0.1, 8.0)
         speedKmh = if (location.hasSpeed() && location.speed > 0.7f) location.speed * 3.6 else 0.0
+        warnIfFast()
         val previous = last
         if (previous == null) {
             last = location
@@ -147,6 +152,16 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         r.maxKmh = maxOf(r.maxKmh, speedKmh)
         r.points.add(point(location))
         last = location
+    }
+
+    private fun warnIfFast() {
+        val limit = getSharedPreferences("ui", MODE_PRIVATE).getInt("limit", 0)
+        val now = SystemClock.elapsedRealtime()
+        if (limit <= 0 || speedKmh <= limit || now - warnedAt < 10_000) return
+        warnedAt = now
+        if (tone == null) tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }.getOrNull()
+        tone?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 600)
+        Toast.makeText(this, "Hız sınırı aşıldı: $limit km/sa", Toast.LENGTH_SHORT).show()
     }
 
     private fun point(l: Location) =
@@ -215,6 +230,8 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
 
     override fun onDestroy() {
         handler.removeCallbacks(tick)
+        tone?.release()
+        tone = null
         getSystemService(SensorManager::class.java).unregisterListener(this)
         altitude = null
         slope = null

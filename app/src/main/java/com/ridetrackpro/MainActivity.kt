@@ -1,6 +1,7 @@
 package com.ridetrackpro
 
 import android.Manifest
+import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
@@ -29,6 +30,7 @@ import android.view.ViewOutlineProvider
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
@@ -570,7 +572,23 @@ class MainActivity : Activity(), SensorEventListener {
         })
         page.addView(text("Menzil kaba bir tahmindir; bataryadan okunmaz. Hız, yokuş, hava ve batarya yaşı sonucu değiştirir.", 11f, "#8A8F99"))
         showEstimate(saved)
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        val limit = field("Hız uyarısı (km/sa, 0 = kapalı)", ui.getInt("limit", 0).toString(), true)
+        page.addView(button("HIZ UYARISINI KAYDET", "#15171C") {
+            ui.edit().putInt("limit", limit.text.toString().toIntOrNull() ?: 0).apply()
+            Toast.makeText(this, "Kaydedildi", Toast.LENGTH_SHORT).show()
+        })
         show(ScrollView(this).apply { addView(page) })
+    }
+
+    private fun titleOf(r: Ride) =
+        (if (r.favorite) "★ " else "") + if (r.name.isEmpty()) dateOf(r) else "${r.name}\n${dateOf(r)}"
+
+    private fun ask(title: String, value: String, type: Int, done: (String) -> Unit) {
+        val input = EditText(this).apply { inputType = type; setText(value); setSingleLine() }
+        AlertDialog.Builder(this).setTitle(title).setView(input)
+            .setPositiveButton("Kaydet") { _, _ -> done(input.text.toString().trim()) }
+            .setNegativeButton("Vazgeç", null).show()
     }
 
     private fun stopReplay() {
@@ -724,10 +742,32 @@ class MainActivity : Activity(), SensorEventListener {
             totals.background = card("#1B2740")
             totals.setPadding(dp(12), dp(14), dp(12), dp(14))
             list.addView(totals, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+            val ui = getSharedPreferences("ui", MODE_PRIVATE)
+            val goal = ui.getInt("goal", 0)
+            val done = rides.filter { it.start >= now - 7 * day }.sumOf { it.meters } / 1000
+            list.addView(text(
+                if (goal > 0) "HEDEF (7 gün): ${number(done, 1)} / $goal km  •  değiştirmek için dokun" else "HAFTALIK HEDEF KOY",
+                13f, "#8A8F99"
+            ).apply {
+                setPadding(0, dp(6), 0, dp(6))
+                setOnClickListener {
+                    ask("Haftalık hedef (km, 0 = kapalı)", goal.toString(), InputType.TYPE_CLASS_NUMBER) {
+                        ui.edit().putInt("goal", it.toIntOrNull() ?: 0).apply()
+                        showHistory()
+                    }
+                }
+            })
+            if (goal > 0) {
+                val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+                bar.max = 1000
+                list.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+                ObjectAnimator.ofInt(bar, "progress", 0, (done / goal * 1000).toInt().coerceAtMost(1000))
+                    .setDuration(900).start()
+            }
         }
         if (rides.isEmpty()) list.addView(text("Henüz kayıt yok", 16f, "#8A8F99"))
-        rides.forEachIndexed { i, r ->
-            val item = button("${dateOf(r)}\n${number(r.meters / 1000, 2)} km  •  ${duration(r.seconds)}", "#15171C") { showDetail(r) }
+        rides.sortedByDescending { it.favorite }.forEachIndexed { i, r ->
+            val item = button("${titleOf(r)}\n${number(r.meters / 1000, 2)} km  •  ${duration(r.seconds)}", "#15171C") { showDetail(r) }
             list.addView(item, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
             item.alpha = 0f
             item.animate().alpha(1f).setStartDelay(minOf(i, 8) * 60L).setDuration(300).start()
@@ -752,7 +792,17 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun showDetail(r: Ride) {
         val page = column()
-        page.addView(text(dateOf(r), 16f))
+        page.addView(text(titleOf(r), 16f))
+        val marks = row()
+        marks.addView(button("İSİM VER", "#15171C") {
+            ask("Sürüş adı", r.name, InputType.TYPE_CLASS_TEXT) { r.name = it; Store.save(this, r); showDetail(r) }
+        }, cell())
+        marks.addView(button(if (r.favorite) "★ FAVORİDE" else "☆ FAVORİYE EKLE", "#15171C") {
+            r.favorite = !r.favorite
+            Store.save(this, r)
+            showDetail(r)
+        }, cell())
+        page.addView(marks)
         page.addView(text("${number(r.meters / 1000, 2)} km  •  ${duration(r.seconds)}\nOrtalama ${number(r.avgKmh, 1)}  •  En yüksek ${number(r.maxKmh, 1)} km/sa", 14f, "#8A8F99"))
         Analysis.score(r)?.let { s ->
             val label = text("", 18f)
