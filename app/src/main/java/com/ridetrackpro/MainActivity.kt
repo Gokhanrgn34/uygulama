@@ -558,6 +558,51 @@ class MainActivity : Activity(), SensorEventListener {
         show(ScrollView(this).apply { addView(page) })
     }
 
+    /** Türkçe Excel için noktalı virgül ayraçlı, ondalık virgüllü tablo. */
+    private fun csv(rides: List<Ride>): String {
+        val date = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
+        val tr = Locale("tr", "TR")
+        fun n(v: Double) = String.format(tr, "%.2f", v)
+        fun clean(s: String) = "\"" + s.trimStart('=', '+', '-', '@').replace("\"", "\"\"") + "\""
+        val lines = rides.map { r ->
+            listOf(
+                date.format(Date(r.start)), clean(r.name), clean(r.vehicle), n(r.meters / 1000),
+                duration(r.seconds), n(r.avgKmh), n(r.maxKmh), n(r.ascent), n(r.descent)
+            ).joinToString(";")
+        }
+        val head = "Tarih;Ad;Araç;Mesafe km;Süre;Ortalama km/sa;En yüksek km/sa;Tırmanış m;İniş m"
+        return "\uFEFF" + (listOf(head) + lines).joinToString("\r\n")
+    }
+
+    private fun showStats() {
+        val rides = Store.all(this).filter { it.start != TrackingService.ride?.start }
+        val page = column()
+        page.addView(text("İstatistik ve rekorlar", 18f))
+        fun box(value: String) {
+            val view = text(value, 14f)
+            view.background = card("#15171C")
+            view.setPadding(dp(10), dp(12), dp(10), dp(12))
+            page.addView(view, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+        }
+        fun total(title: String, part: List<Ride>) = box(
+            "$title\n${part.size} sürüş  •  ${number(part.sumOf { it.meters } / 1000, 1)} km\n" +
+                "Süre ${duration(part.sumOf { it.seconds })}  •  Tırmanış ${number(part.sumOf { it.ascent }, 0)} m"
+        )
+        fun since(pattern: String): List<Ride> {
+            val format = SimpleDateFormat(pattern, Locale.US)
+            val now = format.format(Date())
+            return rides.filter { format.format(Date(it.start)) == now }
+        }
+        total("BUGÜN", since("yyyyMMdd"))
+        total("BU AY", since("yyyyMM"))
+        total("BU YIL", since("yyyy"))
+        total("TÜMÜ", rides)
+        rides.maxByOrNull { it.meters }?.let { box("EN UZUN MESAFE\n${number(it.meters / 1000, 2)} km  •  ${dateOf(it)}") }
+        rides.maxByOrNull { it.maxKmh }?.let { box("EN YÜKSEK HIZ\n${number(it.maxKmh, 1)} km/sa  •  ${dateOf(it)}") }
+        rides.maxByOrNull { it.ascent }?.let { box("EN ÇOK TIRMANIŞ\n${number(it.ascent, 0)} m  •  ${dateOf(it)}") }
+        show(ScrollView(this).apply { addView(page) })
+    }
+
     private fun showVehicle() {
         val saved = Vehicle.load(this)
         val page = column()
@@ -758,6 +803,12 @@ class MainActivity : Activity(), SensorEventListener {
             Toast.makeText(this, added?.let { "$it sürüş geri yüklendi" } ?: "Bu dosya geçerli bir yedek değil", Toast.LENGTH_LONG).show()
             showHistory()
         }
+        if (requestCode == 6) {
+            val ok = runCatching {
+                contentResolver.openOutputStream(uri, "wt")!!.use { it.write(csv(Store.all(this)).toByteArray()) }
+            }.isSuccess
+            Toast.makeText(this, if (ok) "Tablo kaydedildi" else "Kaydedilemedi", Toast.LENGTH_LONG).show()
+        }
         if (requestCode != 2) return
         val ride = Store.all(this).firstOrNull { it.start == exportStart } ?: return
         val ok = runCatching {
@@ -835,6 +886,14 @@ class MainActivity : Activity(), SensorEventListener {
             startActivityForResult(intent, 5)
         }, cell())
         list.addView(tools)
+        list.addView(button("İSTATİSTİK VE REKORLAR", "#15171C") { showStats() })
+        list.addView(button("TABLO OLARAK KAYDET (CSV)", "#15171C") {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("text/csv")
+                .putExtra(Intent.EXTRA_TITLE, "ridetrack-suruslar.csv")
+            startActivityForResult(intent, 6)
+        })
         list.addView(button("YOL KALİTESİ HARİTASI", "#15171C") { showRoads() })
         show(ScrollView(this).apply { addView(list) })
     }
