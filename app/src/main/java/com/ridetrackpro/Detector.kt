@@ -55,7 +55,7 @@ class Detector(context: Context) {
     private var texts: List<Found> = emptyList()
     private var readAt = 0L
 
-    fun detect(frame: ImageProxy): List<Found> {
+    fun detect(frame: ImageProxy, wantObjects: Boolean, wantSigns: Boolean): List<Found> {
         val full = frame.toBitmap()
         val crop = frame.cropRect
         val turn = Matrix().apply { postRotate(frame.imageInfo.rotationDegrees.toFloat()) }
@@ -68,12 +68,15 @@ class Detector(context: Context) {
             var label = names[kind] ?: return@mapNotNull null
             val b = d.boundingBox()
             if (kind in vehicles) vehicleBoxes.add(RectF(b))
+            val isSign = kind == "traffic light" || kind == "stop sign"
+            if (if (isSign) !wantSigns else !wantObjects) return@mapNotNull null
             if (kind in colored) color(upright, b)?.let { label = "$it $label" }
             if (kind == "traffic light") light(upright, b)?.let { label = "$label: $it" }
             Found(label, RectF(b.left / width, b.top / height, b.right / width, b.bottom / height))
         }
         val now = SystemClock.elapsedRealtime()
-        if (now - readAt > 1200) {
+        if (!wantSigns) texts = emptyList()
+        if (wantSigns && now - readAt > 1200) {
             readAt = now
             val result = Tasks.await(reader.process(InputImage.fromBitmap(upright, 0)), 3, TimeUnit.SECONDS)
             texts = result.textBlocks.flatMap { it.lines }.mapNotNull { line ->

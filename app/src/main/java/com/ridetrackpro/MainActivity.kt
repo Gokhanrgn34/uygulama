@@ -325,9 +325,13 @@ class MainActivity : Activity(), SensorEventListener {
         Thread {
             val result = Weather.fetch(here.latitude, here.longitude)
             handler.post {
-                weatherText = result?.let { "$it\nKaynak: Open-Meteo.com" } ?: "Hava verisi yok. Tekrar denemek için dokunun."
+                weatherText = result?.let { "${it.text}\nKaynak: Open-Meteo.com" } ?: "Hava verisi yok. Tekrar denemek için dokunun."
                 view.text = weatherText
-                if (result != null && current != null && current === TrackingService.ride) current.weather = result
+                if (result != null && current != null && current === TrackingService.ride) {
+                    current.weather = result.text
+                    current.windKmh = result.windKmh
+                    current.windFrom = result.windFrom
+                }
             }
         }.start()
     }
@@ -1000,6 +1004,7 @@ class MainActivity : Activity(), SensorEventListener {
         page.addView(text("Tırmanış ${number(r.ascent, 0)} m  •  İniş ${number(r.descent, 0)} m  •  Sarsıntı ${r.jolts}", 13f, "#8A8F99"))
         if (r.vehicle.isNotEmpty()) page.addView(text(r.vehicle, 12f, "#8A8F99"))
         if (r.weather.isNotEmpty()) page.addView(text(r.weather, 12f, "#8A8F99"))
+        Analysis.wind(r)?.let { page.addView(text(it, 13f, "#7FB2FF")) }
         val m = MapView(this)
         m.setTileSource(TileSourceFactory.MAPNIK)
         m.setMultiTouchControls(true)

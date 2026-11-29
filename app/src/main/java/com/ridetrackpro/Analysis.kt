@@ -27,6 +27,23 @@ object Analysis {
         else -> "Çok zor"
     }
 
+    /** Rota yönünü sürüş sırasında alınan tek rüzgâr ölçümüyle karşılaştırır. */
+    fun wind(r: Ride): String? {
+        if (r.windFrom < 0 || r.points.size < 2) return null
+        val sum = DoubleArray(3)
+        val out = FloatArray(2)
+        r.points.zipWithNext().forEach { (a, b) ->
+            android.location.Location.distanceBetween(a.lat, a.lon, b.lat, b.lon, out)
+            val diff = kotlin.math.abs((out[1] - r.windFrom + 540) % 360 - 180)
+            val kind = if (diff < 60) 0 else if (diff > 120) 2 else 1
+            sum[kind] += out[0].toDouble()
+        }
+        val total = sum.sum()
+        if (total < 100) return null
+        fun p(i: Int) = (sum[i] / total * 100).roundToInt()
+        return "Rüzgâr etkisi (tahmin): karşıdan %${p(0)}  •  yandan %${p(1)}  •  arkadan %${p(2)}"
+    }
+
     /** Aynı araçla yapılmış önceki en fazla 5 sürüşle karşılaştırır. */
     fun compare(r: Ride, all: List<Ride>): String {
         val before = all.filter { it.start < r.start && it.vehicle == r.vehicle && it.meters >= 100 }

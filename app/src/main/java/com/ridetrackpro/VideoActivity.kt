@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
@@ -24,6 +25,7 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.camera.core.AspectRatio
@@ -60,6 +62,8 @@ class VideoActivity : ComponentActivity() {
     @Volatile private var found: List<Found> = emptyList()
     @Volatile private var arrow: Pair<Float, String>? = null
     @Volatile private var vision = true
+    @Volatile private var signs = true
+    @Volatile private var eventUntil = 0L
     private val analyzer = Executors.newSingleThreadExecutor()
     private var detector: Detector? = null
 
@@ -94,6 +98,10 @@ class VideoActivity : ComponentActivity() {
         TrackingService.altitude?.let { small.add("Rakım ${n(it, 0)} m  •  Tırmanış ${n(r.ascent, 0)} m") }
         TrackingService.slope?.let { small.add("Eğim %${n(it)}") }
         small.add(clock)
+        if (android.os.SystemClock.elapsedRealtime() < eventUntil) {
+            val here = r.points.lastOrNull()
+            small.add("● OLAY ANI" + (here?.let { String.format(Locale.US, "  %.5f, %.5f", it.lat, it.lon) } ?: ""))
+        }
         val fresh = android.os.SystemClock.elapsedRealtime() - TrackingService.fixAt <= 5000
         val speed = if (fresh) n(TrackingService.speedKmh, 0) else "--"
         return Info("$speed km/sa", "${n(r.meters / 1000, 2)} km", small)
@@ -142,7 +150,25 @@ class VideoActivity : ComponentActivity() {
         }
         val corner = FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END)
         corner.topMargin = (40 * resources.displayMetrics.density).toInt()
-        root.addView(eye, corner)
+        val board = Button(this).apply { text = "LEVHA/IŞIK: AÇIK" }
+        board.setOnClickListener {
+            signs = !signs
+            found = emptyList()
+            board.text = if (signs) "LEVHA/IŞIK: AÇIK" else "LEVHA/IŞIK: KAPALI"
+        }
+        val incident = Button(this).apply {
+            text = "OLAY ANI"
+            setTextColor(Color.RED)
+            setOnClickListener { saveIncident() }
+        }
+        val menu = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            addView(eye)
+            addView(board)
+            addView(incident)
+        }
+        root.addView(menu, corner)
         setContentView(root)
 
         val wanted = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
@@ -177,7 +203,7 @@ class VideoActivity : ComponentActivity() {
                 view.setSurfaceProvider(preview.surfaceProvider)
                 val recorder = Recorder.Builder()
                     .setAspectRatio(AspectRatio.RATIO_16_9)
-                    .setQualitySelector(QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)))
+                    .setQualitySelector(QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)))
                     .build()
                 val video = VideoCapture.withOutput(recorder)
                 val overlay = OverlayEffect(
@@ -213,12 +239,15 @@ class VideoActivity : ComponentActivity() {
                     ).build()
                 analysis.setAnalyzer(analyzer) { frame ->
                     try {
-                        if (vision) {
+                        if (vision || signs) {
                             val engine = detector ?: Detector(applicationContext).also { detector = it }
-                            val result = engine.detect(frame)
-                            if (vision) found = result
+                            val result = engine.detect(frame, vision, signs)
+                            found = result
+                        } else {
+                            found = emptyList()
                         }
                     } catch (e: Throwable) {
+                        signs = false
                         vision = false
                         found = emptyList()
                         handler.post { toast("Nesne tanıma bu telefonda çalışmadı: ${e.javaClass.simpleName}") }
@@ -292,6 +321,21 @@ class VideoActivity : ComponentActivity() {
         paint.textSize = width * 0.045f
         paint.setShadowLayer(6f, 0f, 0f, Color.BLACK)
         canvas.drawText("Hedef $distance (kuş uçuşu)", x, y + size * 1.6f, paint)
+    }
+
+    private fun saveIncident() {
+        eventUntil = android.os.SystemClock.elapsedRealtime() + 10_000
+        val image = preview.bitmap ?: return toast("Fotoğraf alınamadı")
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "olay-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()))
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/RideTrackPro")
+        }
+        val ok = runCatching {
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+            contentResolver.openOutputStream(uri)!!.use { image.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+        }.isSuccess
+        toast(if (ok) "Olay fotoğrafı galeriye kaydedildi" else "Fotoğraf kaydedilemedi")
     }
 
     private fun drawInfo(canvas: Canvas, base: Float) {

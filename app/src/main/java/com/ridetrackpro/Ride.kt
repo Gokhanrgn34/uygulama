@@ -23,6 +23,8 @@ class Ride(val start: Long) {
     var descent = 0.0
     var jolts = 0
     var weather = ""
+    var windKmh = 0.0
+    var windFrom = -1.0
     var vehicle = ""
     var name = ""
     var favorite = false
@@ -33,7 +35,7 @@ class Ride(val start: Long) {
     fun toJson(): JSONObject = JSONObject()
         .put("start", start).put("seconds", seconds).put("meters", meters).put("max", maxKmh)
         .put("rough", JSONArray(rough.map { JSONArray().put(it.lat).put(it.lon) }))
-        .put("ascent", ascent).put("descent", descent).put("jolts", jolts).put("weather", weather).put("vehicle", vehicle).put("name", name).put("favorite", favorite)
+        .put("ascent", ascent).put("descent", descent).put("jolts", jolts).put("weather", weather).put("windKmh", windKmh).put("windFrom", windFrom).put("vehicle", vehicle).put("name", name).put("favorite", favorite)
         .put("points", JSONArray(points.map { JSONArray().put(it.lat).put(it.lon).put(it.time).put(it.kmh).put(it.alt ?: JSONObject.NULL)
             .put(it.meters).put(it.seconds).put(it.accuracy).put(it.slope ?: JSONObject.NULL) }))
 
@@ -46,6 +48,8 @@ class Ride(val start: Long) {
             descent = o.optDouble("descent", 0.0)
             jolts = o.optInt("jolts")
             weather = o.optString("weather")
+            windKmh = o.optDouble("windKmh", 0.0)
+            windFrom = o.optDouble("windFrom", -1.0)
             vehicle = o.optString("vehicle")
             name = o.optString("name")
             favorite = o.optBoolean("favorite")

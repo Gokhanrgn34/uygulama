@@ -6,8 +6,10 @@ import java.net.URL
 import java.util.Locale
 
 /** Open-Meteo'dan anlık hava. Konum yaklaşık (2 ondalık) gönderilir. Ağ iş parçacığında çağrılmalı. */
+class Sky(val text: String, val windKmh: Double, val windFrom: Double)
+
 object Weather {
-    fun fetch(lat: Double, lon: Double): String? = runCatching {
+    fun fetch(lat: Double, lon: Double): Sky? = runCatching {
         val url = String.format(
             Locale.US,
             "https://api.open-meteo.com/v1/forecast?latitude=%.2f&longitude=%.2f" +
@@ -25,7 +27,17 @@ object Weather {
         val c = JSONObject(body).getJSONObject("current")
         val names = listOf("K", "KD", "D", "GD", "G", "GB", "B", "KB")
         val from = names[((c.getDouble("wind_direction_10m") + 22.5) / 45).toInt() % 8]
-        "${c.getDouble("temperature_2m")}°C  •  nem %${c.getInt("relative_humidity_2m")}  •  " +
-            "yağış ${c.getDouble("precipitation")} mm\nrüzgâr ${c.getDouble("wind_speed_10m")} km/sa ($from yönünden)"
+        val temperature = c.getDouble("temperature_2m")
+        val rain = c.getDouble("precipitation")
+        val wind = c.getDouble("wind_speed_10m")
+        val warnings = listOfNotNull(
+            if (rain > 0) "⚠ Yağış: zemin kaygan olabilir" else null,
+            if (wind >= 30) "⚠ Kuvvetli rüzgâr" else null,
+            if (temperature <= 3) "⚠ Buzlanma riski" else null,
+            if (temperature >= 35) "⚠ Aşırı sıcak" else null
+        )
+        val line = "$temperature°C  •  nem %${c.getInt("relative_humidity_2m")}  •  yağış $rain mm\n" +
+            "rüzgâr $wind km/sa ($from yönünden)"
+        Sky((listOf(line) + warnings).joinToString("\n"), wind, c.getDouble("wind_direction_10m"))
     }.getOrNull()
 }
