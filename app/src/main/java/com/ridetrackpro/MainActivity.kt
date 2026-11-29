@@ -19,6 +19,8 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.location.Geocoder
 import android.location.LocationManager
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -30,6 +32,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.ViewOutlineProvider
+import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -53,6 +56,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 class MainActivity : Activity(), SensorEventListener {
     private val handler = Handler(Looper.getMainLooper())
@@ -69,6 +73,7 @@ class MainActivity : Activity(), SensorEventListener {
     private var weatherText = "HAVA DURUMUNU GÖSTER"
     private var replay: Runnable? = null
     private var routeAnimator: ValueAnimator? = null
+    private var parkDialog: AlertDialog? = null
     private var liveLine: Polyline? = null
     private var liveMarker: Marker? = null
     private var exportStart = 0L
@@ -111,7 +116,7 @@ class MainActivity : Activity(), SensorEventListener {
             sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
         }
     }
-    override fun onPause() { getSystemService(SensorManager::class.java).unregisterListener(this); stopReplay(); handler.removeCallbacks(refresh); map?.onPause(); super.onPause() }
+    override fun onPause() { parkDialog?.dismiss(); getSystemService(SensorManager::class.java).unregisterListener(this); stopReplay(); handler.removeCallbacks(refresh); map?.onPause(); super.onPause() }
 
     private fun column() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -625,6 +630,53 @@ class MainActivity : Activity(), SensorEventListener {
             .setNegativeButton("Vazgeç", null).show()
     }
 
+    /** Telefon araçta ve bu ekran açıkken hareket olursa alarm çalar. */
+    private fun parkAlarm() {
+        val sensors = getSystemService(SensorManager::class.java)
+        val sensor = sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+        if (sensor == null) {
+            Toast.makeText(this, "Bu telefonda hareket sensörü yok", Toast.LENGTH_LONG).show()
+            return
+        }
+        val tone = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 100) }.getOrNull()
+        val armedAt = SystemClock.elapsedRealtime() + 10_000
+        var ringing = false
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Park alarmı")
+            .setMessage("10 saniye sonra devreye girer. Uygulama açık ve ekran açık kalmalı.")
+            .setNegativeButton("ALARMI KAPAT", null)
+            .setCancelable(false)
+            .create()
+        val ring = object : Runnable {
+            override fun run() {
+                tone?.startTone(ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK, 900)
+                handler.postDelayed(this, 1000)
+            }
+        }
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(e: SensorEvent) {
+                val force = abs(e.values[0]) + abs(e.values[1]) + abs(e.values[2])
+                if (!ringing && SystemClock.elapsedRealtime() > armedAt && force > 2.5f) {
+                    ringing = true
+                    dialog.setMessage("⚠ HAREKET ALGILANDI")
+                    handler.post(ring)
+                }
+            }
+            override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+        }
+        dialog.setOnDismissListener {
+            sensors.unregisterListener(listener)
+            handler.removeCallbacks(ring)
+            tone?.release()
+            parkDialog = null
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        parkDialog = dialog
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        sensors.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+        dialog.show()
+    }
+
     private fun openMaps(url: String) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
             .onFailure { Toast.makeText(this, "Harita açılamadı", Toast.LENGTH_LONG).show() }
@@ -731,6 +783,15 @@ class MainActivity : Activity(), SensorEventListener {
         page.addView(text("Menzil kaba bir tahmindir; bataryadan okunmaz. Hız, yokuş, hava ve batarya yaşı sonucu değiştirir.", 11f, "#8A8F99"))
         showEstimate(saved)
         val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        fun voiceLabel() = if (ui.getBoolean("voice", false)) "SESLİ BİLGİ: AÇIK" else "SESLİ BİLGİ: KAPALI"
+        lateinit var speak: TextView
+        speak = button(voiceLabel(), "#15171C") {
+            ui.edit().putBoolean("voice", !ui.getBoolean("voice", false)).apply()
+            speak.text = voiceLabel()
+            Toast.makeText(this, "Sonraki sürüşte geçerli olur", Toast.LENGTH_SHORT).show()
+        }
+        page.addView(speak)
+        page.addView(button("PARK ALARMI KUR", "#B3303A") { parkAlarm() })
         val limit = field("Hız uyarısı (km/sa, 0 = kapalı)", ui.getInt("limit", 0).toString(), true)
         page.addView(button("HIZ UYARISINI KAYDET", "#15171C") {
             ui.edit().putInt("limit", limit.text.toString().toIntOrNull() ?: 0).apply()
@@ -877,6 +938,16 @@ class MainActivity : Activity(), SensorEventListener {
             }.isSuccess
             Toast.makeText(this, if (ok) "Tablo kaydedildi" else "Kaydedilemedi", Toast.LENGTH_LONG).show()
         }
+        if (requestCode == 7) {
+            val result = runCatching {
+                val ride = contentResolver.openInputStream(uri)!!.use { Gpx.read(it) }
+                val exists = Store.all(this).any { it.start == ride.start }
+                if (!exists) Store.save(this, ride)
+                if (exists) "Bu sürüş zaten kayıtlı" else "Sürüş içe aktarıldı"
+            }.getOrDefault("Bu dosya okunamadı")
+            Toast.makeText(this, result, Toast.LENGTH_LONG).show()
+            showHistory()
+        }
         if (requestCode != 2) return
         val ride = Store.all(this).firstOrNull { it.start == exportStart } ?: return
         val ok = runCatching {
@@ -955,6 +1026,9 @@ class MainActivity : Activity(), SensorEventListener {
         }, cell())
         list.addView(tools)
         list.addView(button("İSTATİSTİK VE REKORLAR", "#15171C") { showStats() })
+        list.addView(button("GPX İÇE AKTAR", "#15171C") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 7)
+        })
         list.addView(button("TABLO OLARAK KAYDET (CSV)", "#15171C") {
             val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
@@ -1004,6 +1078,8 @@ class MainActivity : Activity(), SensorEventListener {
         page.addView(text("Tırmanış ${number(r.ascent, 0)} m  •  İniş ${number(r.descent, 0)} m  •  Sarsıntı ${r.jolts}", 13f, "#8A8F99"))
         if (r.vehicle.isNotEmpty()) page.addView(text(r.vehicle, 12f, "#8A8F99"))
         if (r.weather.isNotEmpty()) page.addView(text(r.weather, 12f, "#8A8F99"))
+        Analysis.slopes(r)?.let { page.addView(text(it, 13f, "#8A8F99")) }
+        if (r.brakes > 0) page.addView(text("Sert fren: ${r.brakes}", 13f, "#FFB020"))
         Analysis.wind(r)?.let { page.addView(text(it, 13f, "#7FB2FF")) }
         val m = MapView(this)
         m.setTileSource(TileSourceFactory.MAPNIK)

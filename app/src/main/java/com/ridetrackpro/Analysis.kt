@@ -44,6 +44,26 @@ object Analysis {
         return "Rüzgâr etkisi (tahmin): karşıdan %${p(0)}  •  yandan %${p(1)}  •  arkadan %${p(2)}"
     }
 
+    /** Yaklaşık 100 m'lik parçalarda en dik çıkış ve iniş. */
+    fun slopes(r: Ride): String? {
+        var from: Point? = null
+        var up = 0.0
+        var down = 0.0
+        for (p in r.points) {
+            if (p.alt == null || p.meters < 0) continue
+            val a = from
+            if (a == null) { from = p; continue }
+            val run = p.meters - a.meters
+            if (run < 100) continue
+            val grade = ((p.alt - a.alt!!) / run * 100).coerceIn(-30.0, 30.0)
+            up = maxOf(up, grade)
+            down = minOf(down, grade)
+            from = p
+        }
+        if (up < 1 && down > -1) return null
+        return "En dik çıkış %${up.roundToInt()}  •  En dik iniş %${(-down).roundToInt()} (tahmin)"
+    }
+
     /** Aynı araçla yapılmış önceki en fazla 5 sürüşle karşılaştırır. */
     fun compare(r: Ride, all: List<Ride>): String {
         val before = all.filter { it.start < r.start && it.vehicle == r.vehicle && it.meters >= 100 }

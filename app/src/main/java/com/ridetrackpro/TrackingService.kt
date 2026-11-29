@@ -24,7 +24,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.speech.tts.TextToSpeech
 import android.widget.Toast
+import java.util.Locale
 import kotlin.math.sqrt
 
 class TrackingService : Service(), LocationListener, SensorEventListener {
@@ -56,6 +58,12 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
     private var savedAt = 0L
     private var warnedAt = 0L
     private var tone: ToneGenerator? = null
+    private var voice: TextToSpeech? = null
+    private var spokenKm = 0
+    private var movedAt = 0L
+    private var askedStill = false
+    private var speedBefore = 0.0
+    private var speedBeforeAt = 0L
     private val tick = object : Runnable {
         override fun run() {
             val r = ride ?: return
@@ -67,6 +75,11 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
                 if (r.seconds - savedAt >= 15) { Store.save(this@TrackingService, r); savedAt = r.seconds }
             }
             tickAt = now
+            if (paused) { movedAt = now; askedStill = false }
+            else if (!askedStill && now - movedAt > 5 * 60_000) {
+                askedStill = true
+                alert("5 dakikadır hareketsizsiniz. İyi misiniz?")
+            }
             handler.postDelayed(this, 1000)
         }
     }
@@ -126,6 +139,15 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ridetrack:kayit").apply { acquire() }
         activeMillis = 0
         savedAt = 0
+        spokenKm = 0
+        movedAt = SystemClock.elapsedRealtime()
+        askedStill = false
+        speedBeforeAt = 0
+        if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("voice", false)) {
+            voice = TextToSpeech(this) { status ->
+                if (status == TextToSpeech.SUCCESS) voice?.language = Locale("tr", "TR")
+            }
+        }
         tickAt = SystemClock.elapsedRealtime()
         handler.postDelayed(tick, 1000)
     }
@@ -138,6 +160,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         if (!barometer && location.hasAltitude()) height(location.altitude, 0.1, 8.0)
         speedKmh = if (location.hasSpeed() && location.speed > 0.7f) location.speed * 3.6 else 0.0
         warnIfFast()
+        checkBraking(r, location)
         if (speedKmh > 3 && location.hasBearing()) bearing = location.bearing
         val previous = last
         if (previous == null) {
@@ -150,10 +173,39 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         // GPS sıçramalarını ve dururken oluşan titremeyi ele
         if (d < 4f || dt <= 0 || d / dt > 40) return
         r.meters += d
+        movedAt = SystemClock.elapsedRealtime()
+        askedStill = false
+        val km = (r.meters / 1000).toInt()
+        if (km > spokenKm) {
+            spokenKm = km
+            say("$km kilometre. Ortalama hız ${r.avgKmh.toInt()} kilometre saat.")
+        }
         updateSlope(r)
         r.maxKmh = maxOf(r.maxKmh, speedKmh)
         r.points.add(point(location))
         last = location
+    }
+
+    private fun say(text: String) {
+        voice?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ride")
+    }
+
+    private fun alert(message: String) {
+        if (tone == null) tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }.getOrNull()
+        tone?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 800)
+        say(message)
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+    }
+
+    /** GPS hızındaki ani düşüş (yaklaşık 3,5 m/s² üstü) sert fren sayılır. */
+    private fun checkBraking(r: Ride, l: Location) {
+        if (!l.hasSpeed()) return
+        val now = l.elapsedRealtimeNanos
+        val speed = l.speed.toDouble()
+        val dt = (now - speedBeforeAt) / 1e9
+        if (speedBeforeAt > 0 && dt in 0.5..2.5 && (speedBefore - speed) / dt > 3.5 && speedBefore > 4) r.brakes++
+        speedBefore = speed
+        speedBeforeAt = now
     }
 
     private fun warnIfFast() {
@@ -233,6 +285,8 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
     override fun onDestroy() {
         handler.removeCallbacks(tick)
         tone?.release()
+        voice?.shutdown()
+        voice = null
         tone = null
         getSystemService(SensorManager::class.java).unregisterListener(this)
         altitude = null
