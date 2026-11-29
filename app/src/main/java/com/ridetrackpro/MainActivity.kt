@@ -7,6 +7,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
@@ -33,7 +37,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class MainActivity : Activity() {
+class MainActivity : Activity(), SensorEventListener {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var content: FrameLayout
     private var gauge: GaugeView? = null
@@ -42,6 +46,9 @@ class MainActivity : Activity() {
     private var stopButton: TextView? = null
     private var map: MapView? = null
     private var signal: TextView? = null
+    private var compass: TextView? = null
+    private var extras: List<TextView> = emptyList()
+    private var weatherText = "HAVA DURUMUNU GÖSTER"
     private var replay: Runnable? = null
     private var exportStart = 0L
     private val refresh = object : Runnable {
@@ -65,8 +72,16 @@ class MainActivity : Activity() {
         showRide()
     }
 
-    override fun onResume() { super.onResume(); map?.onResume(); handler.post(refresh) }
-    override fun onPause() { stopReplay(); handler.removeCallbacks(refresh); map?.onPause(); super.onPause() }
+    override fun onResume() {
+        super.onResume()
+        map?.onResume()
+        handler.post(refresh)
+        val sensors = getSystemService(SensorManager::class.java)
+        sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let {
+            sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+        }
+    }
+    override fun onPause() { getSystemService(SensorManager::class.java).unregisterListener(this); stopReplay(); handler.removeCallbacks(refresh); map?.onPause(); super.onPause() }
 
     private fun column() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -100,6 +115,7 @@ class MainActivity : Activity() {
         map?.onPause()
         map = null
         signal = null
+        compass = null
         gauge = null
         content.removeAllViews()
         view.alpha = 0f
@@ -113,6 +129,8 @@ class MainActivity : Activity() {
         page.addView(text("RIDETRACK PRO", 14f, "#8A8F99").apply { letterSpacing = 0.3f })
         val quality = text("", 12f, "#8A8F99")
         page.addView(quality)
+        val heading = text("", 14f, "#8A8F99")
+        page.addView(heading)
         val g = GaugeView(this)
         page.addView(g, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         val line = row()
@@ -129,6 +147,24 @@ class MainActivity : Activity() {
             value
         }
         page.addView(line)
+        val second = row()
+        val more = listOf("RAKIM (m)", "EĞİM", "SARSINTI").map { title ->
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = card("#15171C")
+                setPadding(dp(4), dp(10), dp(4), dp(10))
+            }
+            val value = text("–", 18f)
+            box.addView(value)
+            box.addView(text(title, 9f, "#8A8F99"))
+            second.addView(box, cell())
+            value
+        }
+        page.addView(second)
+        val sky = text(weatherText, 12f, "#8A8F99")
+        sky.setPadding(dp(8), dp(10), dp(8), dp(10))
+        sky.setOnClickListener { loadWeather(sky) }
+        page.addView(sky)
         val actions = row()
         val start = button("BAŞLAT", "#2F6FE0") { onStartPressed() }
         val stop = button("BİTİR", "#B3303A") { send(TrackingService.STOP) }
@@ -138,10 +174,50 @@ class MainActivity : Activity() {
         show(page)
         gauge = g
         signal = quality
+        compass = heading
+        extras = more
         stats = values
         startButton = start
         stopButton = stop
         update()
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        val view = compass ?: return
+        val matrix = FloatArray(9)
+        val angles = FloatArray(3)
+        SensorManager.getRotationMatrixFromVector(matrix, event.values)
+        SensorManager.getOrientation(matrix, angles)
+        val degrees = (Math.toDegrees(angles[0].toDouble()) + 360) % 360
+        val names = listOf("K", "KD", "D", "GD", "G", "GB", "B", "KB")
+        view.text = "PUSULA  ${names[((degrees + 22.5) / 45).toInt() % 8]}  ${degrees.toInt() % 360}°"
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    private fun loadWeather(view: TextView) {
+        if (!granted(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 3)
+            return
+        }
+        val manager = getSystemService(LocationManager::class.java)
+        val here = manager.getProviders(true)
+            .mapNotNull { manager.getLastKnownLocation(it) }
+            .maxByOrNull { it.time }
+        if (here == null || System.currentTimeMillis() - here.time > 30 * 60_000) {
+            view.text = "Güncel konum yok. Sürüşü başlatıp tekrar dokunun."
+            return
+        }
+        view.text = "Hava durumu alınıyor…"
+        val current = TrackingService.ride
+        Thread {
+            val result = Weather.fetch(here.latitude, here.longitude)
+            handler.post {
+                weatherText = result?.let { "$it\nKaynak: Open-Meteo.com" } ?: "Hava verisi yok. Tekrar denemek için dokunun."
+                view.text = weatherText
+                if (result != null && current != null && current === TrackingService.ride) current.weather = result
+            }
+        }.start()
     }
 
     private fun duration(s: Long) = String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
@@ -155,6 +231,9 @@ class MainActivity : Activity() {
         stats[1].text = duration(r?.seconds ?: 0)
         stats[2].text = number(r?.avgKmh ?: 0.0, 1)
         stats[3].text = number(r?.maxKmh ?: 0.0, 1)
+        extras[0].text = TrackingService.altitude?.let { number(it, 0) } ?: "–"
+        extras[1].text = TrackingService.slope?.let { "%" + number(it, 0) } ?: "–"
+        extras[2].text = r?.jolts?.toString() ?: "–"
         startButton?.text = when {
             r == null -> "BAŞLAT"
             TrackingService.paused -> "DEVAM ET"
@@ -198,6 +277,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 3) return
         if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) onStartPressed()
         else Toast.makeText(this, "Kayıt için kesin konum izni gerekli", Toast.LENGTH_LONG).show()
     }
@@ -318,6 +398,8 @@ class MainActivity : Activity() {
         val page = column()
         page.addView(text(dateOf(r), 16f))
         page.addView(text("${number(r.meters / 1000, 2)} km  •  ${duration(r.seconds)}\nOrtalama ${number(r.avgKmh, 1)}  •  En yüksek ${number(r.maxKmh, 1)} km/sa", 14f, "#8A8F99"))
+        page.addView(text("Tırmanış ${number(r.ascent, 0)} m  •  İniş ${number(r.descent, 0)} m  •  Sarsıntı ${r.jolts}", 13f, "#8A8F99"))
+        if (r.weather.isNotEmpty()) page.addView(text(r.weather, 12f, "#8A8F99"))
         val m = MapView(this)
         m.setTileSource(TileSourceFactory.MAPNIK)
         m.setMultiTouchControls(true)

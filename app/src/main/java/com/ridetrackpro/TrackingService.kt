@@ -8,6 +8,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -18,8 +22,9 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import kotlin.math.sqrt
 
-class TrackingService : Service(), LocationListener {
+class TrackingService : Service(), LocationListener, SensorEventListener {
     companion object {
         const val START = "start"
         const val PAUSE = "pause"
@@ -29,10 +34,18 @@ class TrackingService : Service(), LocationListener {
         var speedKmh = 0.0
         var accuracy: Float? = null
         var fixAt = 0L
+        var altitude: Double? = null
+        var slope: Double? = null
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private var last: Location? = null
+    private var smooth: Double? = null
+    private var baseAltitude: Double? = null
+    private var slopeAltitude = 0.0
+    private var slopeMeters = 0.0
+    private var barometer = false
+    private var joltAt = 0L
     private var wake: PowerManager.WakeLock? = null
     private val tick = object : Runnable {
         override fun run() {
@@ -50,7 +63,14 @@ class TrackingService : Service(), LocationListener {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             START -> begin()
-            PAUSE -> { paused = !paused; last = null; speedKmh = 0.0 }
+            PAUSE -> {
+                paused = !paused
+                last = null
+                speedKmh = 0.0
+                smooth = null
+                baseAltitude = null
+                slope = null
+            }
             STOP -> finish()
             else -> stopSelf()
         }
@@ -80,6 +100,13 @@ class TrackingService : Service(), LocationListener {
             return
         }
         ride = Ride(System.currentTimeMillis())
+        val sensors = getSystemService(SensorManager::class.java)
+        sensors.getDefaultSensor(Sensor.TYPE_PRESSURE)?.let {
+            barometer = sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+        }
+        sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)?.let {
+            sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+        }
         paused = false
         wake = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ridetrack:kayit").apply { acquire() }
@@ -91,6 +118,7 @@ class TrackingService : Service(), LocationListener {
         accuracy = location.accuracy
         fixAt = SystemClock.elapsedRealtime()
         if (paused || location.accuracy > 30f) return
+        if (!barometer && location.hasAltitude()) height(location.altitude, 0.1, 8.0)
         speedKmh = if (location.hasSpeed() && location.speed > 0.7f) location.speed * 3.6 else 0.0
         val previous = last
         if (previous == null) {
@@ -103,6 +131,7 @@ class TrackingService : Service(), LocationListener {
         // GPS sıçramalarını ve dururken oluşan titremeyi ele
         if (d < 4f || dt <= 0 || d / dt > 40) return
         r.meters += d
+        updateSlope(r)
         r.maxKmh = maxOf(r.maxKmh, speedKmh)
         r.points.add(point(location))
         last = location
@@ -110,6 +139,48 @@ class TrackingService : Service(), LocationListener {
 
     private fun point(l: Location) =
         Point(l.latitude, l.longitude, l.time, speedKmh, if (l.hasAltitude()) l.altitude else null)
+
+    /** Gürültüyü yumuşatır; yalnızca eşiği aşan değişimleri tırmanış/iniş sayar. */
+    private fun height(raw: Double, weight: Double, threshold: Double) {
+        val h = smooth?.let { it + (raw - it) * weight } ?: raw
+        smooth = h
+        altitude = h
+        val r = ride ?: return
+        val base = baseAltitude
+        if (base == null) {
+            baseAltitude = h
+            slopeAltitude = h
+            slopeMeters = r.meters
+            return
+        }
+        if (h - base >= threshold) { r.ascent += h - base; baseAltitude = h }
+        else if (base - h >= threshold) { r.descent += base - h; baseAltitude = h }
+    }
+
+    private fun updateSlope(r: Ride) {
+        val h = smooth ?: return
+        val run = r.meters - slopeMeters
+        if (run < 50) return
+        slope = ((h - slopeAltitude) / run * 100).coerceIn(-30.0, 30.0)
+        slopeAltitude = h
+        slopeMeters = r.meters
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        val r = ride ?: return
+        if (paused) return
+        val v = event.values
+        if (event.sensor.type == Sensor.TYPE_PRESSURE) {
+            height(SensorManager.getAltitude(SensorManager.PRESSURE_STANDARD_ATMOSPHERE, v[0]).toDouble(), 0.1, 2.0)
+        } else {
+            val force = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+            val now = SystemClock.elapsedRealtime()
+            // Yalnızca hareket hâlindeyken, saniyede en fazla bir sarsıntı say
+            if (force > 12f && speedKmh > 5 && now - joltAt > 1000) { r.jolts++; joltAt = now }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
     // Android 8-10 bu çağrıları bekler
     override fun onProviderEnabled(provider: String) {}
@@ -125,6 +196,9 @@ class TrackingService : Service(), LocationListener {
 
     override fun onDestroy() {
         handler.removeCallbacks(tick)
+        getSystemService(SensorManager::class.java).unregisterListener(this)
+        altitude = null
+        slope = null
         getSystemService(LocationManager::class.java).removeUpdates(this)
         wake?.let { if (it.isHeld) it.release() }
         ride?.let { Store.save(this, it) }
