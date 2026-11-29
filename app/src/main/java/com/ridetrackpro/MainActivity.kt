@@ -1,6 +1,8 @@
 package com.ridetrackpro
 
 import android.Manifest
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
@@ -28,6 +30,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.ViewOutlineProvider
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -40,6 +43,7 @@ import androidx.core.content.FileProvider
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
@@ -64,8 +68,8 @@ class MainActivity : Activity(), SensorEventListener {
     private var extras: List<TextView> = emptyList()
     private var weatherText = "HAVA DURUMUNU GÖSTER"
     private var replay: Runnable? = null
+    private var routeAnimator: ValueAnimator? = null
     private var liveLine: Polyline? = null
-    private var sosDialog: AlertDialog? = null
     private var liveMarker: Marker? = null
     private var exportStart = 0L
     private val refresh = object : Runnable {
@@ -107,7 +111,7 @@ class MainActivity : Activity(), SensorEventListener {
             sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
         }
     }
-    override fun onPause() { sosDialog?.dismiss(); getSystemService(SensorManager::class.java).unregisterListener(this); stopReplay(); handler.removeCallbacks(refresh); map?.onPause(); super.onPause() }
+    override fun onPause() { getSystemService(SensorManager::class.java).unregisterListener(this); stopReplay(); handler.removeCallbacks(refresh); map?.onPause(); super.onPause() }
 
     private fun column() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -183,8 +187,12 @@ class MainActivity : Activity(), SensorEventListener {
         val guide = text("", 18f, "#7FB2FF")
         page.addView(guide)
         guide.setOnClickListener {
-            if (Destination.get(this) != null) AlertDialog.Builder(this).setMessage("Hedef silinsin mi?")
-                .setPositiveButton("Sil") { _, _ -> Destination.clear(this); showRide() }
+            val target = Destination.get(this)
+            if (target != null) AlertDialog.Builder(this).setTitle("Hedef")
+                .setPositiveButton("Google'da yol tarifi") { _, _ ->
+                    openMaps("https://www.google.com/maps/dir/?api=1&destination=${target.first},${target.second}")
+                }
+                .setNeutralButton("Hedefi sil") { _, _ -> Destination.clear(this); showRide() }
                 .setNegativeButton("Vazgeç", null).show()
         }
         val stage = FrameLayout(this)
@@ -269,9 +277,6 @@ class MainActivity : Activity(), SensorEventListener {
         }
         actions.addView(start, cell())
         actions.addView(stop, cell())
-        val sos = button("SOS", "#E0202E") { startSos() }
-        sos.setOnLongClickListener { askContact(); true }
-        actions.addView(sos, cell())
         page.addView(actions)
         show(page)
         gauge = g
@@ -355,71 +360,6 @@ class MainActivity : Activity(), SensorEventListener {
         val manager = getSystemService(LocationManager::class.java)
         return manager.getProviders(true).mapNotNull { manager.getLastKnownLocation(it) }
             .maxByOrNull { it.time }?.let { GeoPoint(it.latitude, it.longitude) }
-    }
-
-    private fun sosPrefs() = getSharedPreferences("sos", MODE_PRIVATE)
-
-    private fun askContact() {
-        val input = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_PHONE
-            hint = "05xx xxx xx xx"
-            setText(sosPrefs().getString("phone", ""))
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Acil durum kişisi")
-            .setMessage("Numara yalnızca bu telefonda saklanır. Boş bırakırsanız paylaşım menüsü açılır. Sonradan değiştirmek için SOS'a basılı tutun.")
-            .setView(input)
-            .setPositiveButton("Kaydet") { _, _ -> sosPrefs().edit().putString("phone", input.text.toString().trim()).apply() }
-            .setNegativeButton("Vazgeç", null)
-            .show()
-    }
-
-    /** 5 saniyelik iptal süresi sonunda mesaj hazırlanır; göndermeyi kullanıcı yapar. */
-    private fun startSos() {
-        if (!sosPrefs().contains("phone")) { askContact(); return }
-        var left = 5
-        var countdown: Runnable? = null
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("SOS")
-            .setMessage("$left saniye içinde mesaj hazırlanacak")
-            .setPositiveButton("Şimdi") { _, _ -> sendSos() }
-            .setNegativeButton("İPTAL", null)
-            .create()
-        val step = object : Runnable {
-            override fun run() {
-                left--
-                if (left <= 0) { dialog.dismiss(); sendSos() }
-                else { dialog.setMessage("$left saniye içinde mesaj hazırlanacak"); handler.postDelayed(this, 1000) }
-            }
-        }
-        countdown = step
-        dialog.setOnDismissListener { countdown?.let { handler.removeCallbacks(it) }; sosDialog = null }
-        sosDialog = dialog
-        dialog.show()
-        handler.postDelayed(step, 1000)
-    }
-
-    private fun sendSos() {
-        val here = if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
-            val manager = getSystemService(LocationManager::class.java)
-            manager.getProviders(true).mapNotNull { manager.getLastKnownLocation(it) }.maxByOrNull { it.time }
-        } else null
-        val message = if (here == null) "ACİL DURUM! Yardıma ihtiyacım var. Konumum alınamadı." else {
-            val time = SimpleDateFormat("d.MM HH:mm", Locale.US).format(Date(here.time))
-            String.format(
-                Locale.US,
-                "ACİL DURUM! Yardıma ihtiyacım var. Son konumum (%s): https://maps.google.com/?q=%.6f,%.6f",
-                time, here.latitude, here.longitude
-            )
-        }
-        val phone = sosPrefs().getString("phone", "") ?: ""
-        val intent = if (phone.isNotEmpty()) {
-            Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", phone, null)).putExtra("sms_body", message)
-        } else {
-            Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, message), "Konumu paylaş")
-        }
-        runCatching { startActivity(intent) }
-            .onFailure { Toast.makeText(this, "Mesaj uygulaması açılamadı", Toast.LENGTH_LONG).show() }
     }
 
     private fun duration(s: Long) = String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
@@ -681,6 +621,48 @@ class MainActivity : Activity(), SensorEventListener {
             .setNegativeButton("Vazgeç", null).show()
     }
 
+    private fun openMaps(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { Toast.makeText(this, "Harita açılamadı", Toast.LENGTH_LONG).show() }
+    }
+
+    /** Rotayı başlangıçtan bitişe her karede ara nokta hesaplayarak akıcı çizer. */
+    private fun animateRoute(m: MapView, drawn: Polyline, r: Ride) {
+        stopReplay()
+        val route = r.points.map { GeoPoint(it.lat, it.lon) }
+        val along = DoubleArray(route.size)
+        for (i in 1 until route.size) along[i] = along[i - 1] + route[i - 1].distanceToAsDouble(route[i])
+        val total = along.last()
+        if (total <= 0) return
+        val head = roughMarker(m, route.first(), "#FFFFFF", 16)
+        m.overlays.add(head)
+        routeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = (total * 4).toLong().coerceIn(4000, 15000)
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener {
+                val target = (it.animatedValue as Float) * total
+                var i = along.binarySearch(target)
+                if (i < 0) i = -i - 2
+                i = i.coerceIn(0, route.size - 2)
+                val span = along[i + 1] - along[i]
+                val f = if (span > 0) ((target - along[i]) / span).coerceIn(0.0, 1.0) else 0.0
+                val a = route[i]
+                val b = route[i + 1]
+                val tip = GeoPoint(a.latitude + (b.latitude - a.latitude) * f, a.longitude + (b.longitude - a.longitude) * f)
+                drawn.setPoints(route.subList(0, i + 1) + tip)
+                head.position = tip
+                m.invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    m.overlays.remove(head)
+                    m.invalidate()
+                }
+            })
+            start()
+        }
+    }
+
     private fun showVehicle() {
         val saved = Vehicle.load(this)
         val page = column()
@@ -764,6 +746,8 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun stopReplay() {
+        routeAnimator?.cancel()
+        routeAnimator = null
         replay?.let { handler.removeCallbacks(it) }
         replay = null
     }
@@ -1030,7 +1014,12 @@ class MainActivity : Activity(), SensorEventListener {
             m.controller.setCenter(route.first())
         }
         m.setOnTouchListener { v, _ -> v.parent.requestDisallowInterceptTouchEvent(true); false }
-        page.addView(m, LinearLayout.LayoutParams(MATCH_PARENT, dp(320)))
+        val frame = FrameLayout(this).apply {
+            addView(m)
+            outlineProvider = ViewOutlineProvider.BOUNDS
+            clipToOutline = true
+        }
+        page.addView(frame, LinearLayout.LayoutParams(MATCH_PARENT, dp(340)))
         page.addView(text("© OpenStreetMap katkıda bulunanlar", 10f, "#8A8F99"))
         val drawn = routeLine()
         m.overlays.add(drawn)
@@ -1050,7 +1039,28 @@ class MainActivity : Activity(), SensorEventListener {
                 }
             }.start()
         }
-        if (r.points.size > 1) addReplay(page, m, r, drawn)
+        if (r.points.size > 1) {
+            addReplay(page, m, r, drawn)
+            val view = row()
+            var tilted = false
+            lateinit var toggle: TextView
+            toggle = button("3D YAP", "#15171C") {
+                tilted = !tilted
+                m.cameraDistance = dp(6000).toFloat()
+                m.rotationX = if (tilted) 45f else 0f
+                m.scaleX = if (tilted) 1.9f else 1f
+                m.scaleY = m.scaleX
+                toggle.text = if (tilted) "2D YAP" else "3D YAP"
+            }
+            view.addView(toggle, cell())
+            view.addView(button("ROTAYI CANLANDIR", "#2F6FE0") { animateRoute(m, drawn, r) }, cell())
+            page.addView(view)
+            page.addView(button("GOOGLE HARİTALAR'DA AÇ", "#15171C") {
+                val a = r.points.first()
+                val b = r.points.last()
+                openMaps("https://www.google.com/maps/dir/?api=1&origin=${a.lat},${a.lon}&destination=${b.lat},${b.lon}")
+            })
+        }
         page.addView(button("SÜRÜŞÜ PAYLAŞ", "#2F6FE0") { shareRide(r, addresses) })
         val actions = row()
         actions.addView(button("GPX KAYDET", "#15171C") { export(r) }, cell())
@@ -1062,6 +1072,12 @@ class MainActivity : Activity(), SensorEventListener {
         page.addView(actions)
         show(ScrollView(this).apply { addView(page) })
         map = m
+        if (r.points.size > 1) m.post {
+            if (map !== m) return@post
+            val box = BoundingBox.fromGeoPoints(r.points.map { GeoPoint(it.lat, it.lon) })
+            m.zoomToBoundingBox(box, false, dp(40))
+            animateRoute(m, drawn, r)
+        }
         m.onResume()
     }
 }

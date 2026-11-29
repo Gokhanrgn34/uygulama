@@ -251,12 +251,20 @@ class VideoActivity : ComponentActivity() {
         paint.textSize = width * 0.035f
         for (item in found) {
             val b = RectF(item.box.left * width, item.box.top * height, item.box.right * width, item.box.bottom * height)
+            paint.style = Paint.Style.FILL
+            paint.color = Color.parseColor("#22FFD400")
+            canvas.drawRect(b, paint)
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = width * 0.006f
-            paint.color = Color.parseColor("#FFB020")
+            paint.strokeWidth = width * 0.005f
+            paint.color = Color.parseColor("#FFD400")
             canvas.drawRect(b, paint)
             paint.style = Paint.Style.FILL
-            canvas.drawText(item.label, b.left, maxOf(b.top - width * 0.012f, paint.textSize), paint)
+            val x = b.left.coerceIn(0f, maxOf(0f, width - paint.measureText(item.label)))
+            val y = maxOf(b.top - width * 0.012f, paint.textSize)
+            paint.color = Color.parseColor("#99000000")
+            canvas.drawRect(x, y - paint.textSize, x + paint.measureText(item.label), y + paint.textSize * 0.25f, paint)
+            paint.color = Color.parseColor("#FFD400")
+            canvas.drawText(item.label, x, y, paint)
         }
     }
 
