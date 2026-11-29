@@ -1086,18 +1086,30 @@ class MainActivity : Activity(), SensorEventListener {
             }
             val top = row().apply { gravity = Gravity.CENTER_VERTICAL }
             top.addView(
-                text((if (r.favorite) "★ " else "") + r.name.ifEmpty { "Başlıksız" }, 18f).apply { gravity = Gravity.START },
+                text((if (r.favorite) "★ " else "") + r.name.ifEmpty { "Kayıt" }, 18f).apply { gravity = Gravity.START },
                 LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
             )
             val more = text("⋮", 22f).apply { setPadding(dp(14), 0, dp(10), 0) }
             more.setOnClickListener { rideMenu(more, r) }
             top.addView(more)
             box.addView(top)
-            box.addView(text("〰 ${number(r.meters / 1000, 2)} km        ⏱ ${duration(r.seconds)}", 17f).apply { gravity = Gravity.START }, spaced(4))
+            val chips = row()
+            listOf(
+                "${number(r.meters / 1000, 2)} km" to "mesafe",
+                duration(r.seconds) to "süre",
+                number(r.avgKmh, 1) to "ort. km/sa"
+            ).forEach { (value, label) ->
+                val chip = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                chip.addView(text(value, 17f, "#3E8BFF").apply { gravity = Gravity.START })
+                chip.addView(text(label, 10f, "#8A8F99").apply { gravity = Gravity.START })
+                chips.addView(chip, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            }
+            box.addView(chips, spaced(4))
+            if (r.points.size > 1) box.addView(RouteView(this, r.points), LinearLayout.LayoutParams(MATCH_PARENT, dp(84)).apply { topMargin = dp(8) })
 
             fun place(time: Long, address: String, color: Int): TextView {
                 val line = row()
-                line.addView(TextView(this).apply { text = "●"; textSize = 18f; setTextColor(color); setPadding(0, 0, dp(10), 0) })
+                line.addView(TextView(this).apply { text = "●"; textSize = 11f; setTextColor(color); setPadding(0, 0, dp(10), 0) })
                 val value = text(address.ifEmpty { "adres alınıyor…" }, 13f).apply {
                     gravity = Gravity.START
                     maxLines = 1
@@ -1112,7 +1124,7 @@ class MainActivity : Activity(), SensorEventListener {
             }
             if (r.points.isNotEmpty()) {
                 val end = r.points.last().time.takeIf { it > 0 } ?: (r.start + r.seconds * 1000)
-                val from = place(r.start, r.from, Color.parseColor("#22C55E"))
+                val from = place(r.start, r.from, Color.parseColor("#2F7BFF"))
                 val to = place(end, r.to, Color.parseColor("#EF4444"))
                 if (r.from.isEmpty() || r.to.isEmpty()) missing.add(Triple(r, from, to))
             }
@@ -1260,7 +1272,18 @@ class MainActivity : Activity(), SensorEventListener {
         toggle("Saat", "hudClock", true)
         toggle("Mesafe", "hudDistance", true)
         toggle("Pil", "hudBattery", true)
+        section("HAKKINDA")
+        item("⭐ Beni değerlendir", "") { openStore() }
+        item("💬 Yorum yap", "Google Play sayfasında") { openStore() }
+        item("🔒 Gizlilik politikası", "") { openMaps("https://github.com/Gokhanrgn34/uygulama/blob/main/PRIVACY.md") }
+        page.addView(text("RideTrack Pro ${packageManager.getPackageInfo(packageName, 0).versionName}\nGeliştirici: Gökhan Ergün\n© 2026 Gökhanrgn", 13f, "#8A8F99"), spaced(20))
         show(ScrollView(this).apply { addView(page) })
+    }
+
+    /** Uygulama yayınlanana kadar mağaza sayfası bulunmaz. */
+    private fun openStore() {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName"))) }
+            .onFailure { Toast.makeText(this, "Mağaza açılamadı", Toast.LENGTH_LONG).show() }
     }
 
     private fun showThemes() {
@@ -1359,8 +1382,8 @@ class MainActivity : Activity(), SensorEventListener {
         page.addView(text("© OpenStreetMap katkıda bulunanlar", 10f, "#8A8F99"))
         val drawn = routeLine()
         m.overlays.add(drawn)
-        r.points.firstOrNull()?.let { m.overlays.add(roughMarker(m, GeoPoint(it.lat, it.lon), "#22C55E", 20)) }
-        r.points.lastOrNull()?.let { m.overlays.add(roughMarker(m, GeoPoint(it.lat, it.lon), "#EF4444", 20)) }
+        r.points.firstOrNull()?.let { m.overlays.add(roughMarker(m, GeoPoint(it.lat, it.lon), "#2F7BFF", 12)) }
+        r.points.lastOrNull()?.let { m.overlays.add(roughMarker(m, GeoPoint(it.lat, it.lon), "#EF4444", 12)) }
         r.rough.forEach { m.overlays.add(roughMarker(m, GeoPoint(it.lat, it.lon), "#FFB020")) }
         var addresses = ""
         if (r.points.isNotEmpty()) {
@@ -1371,7 +1394,7 @@ class MainActivity : Activity(), SensorEventListener {
                 val to = address(r.points.last())
                 handler.post {
                     addresses = "Başlangıç: $from\nBitiş: $to"
-                    places.text = "🟢 Başlangıç: $from\n🔴 Bitiş: $to"
+                    places.text = "🔵 Başlangıç: $from\n🔴 Bitiş: $to"
                 }
             }.start()
         }
@@ -1408,12 +1431,12 @@ class MainActivity : Activity(), SensorEventListener {
         page.addView(actions)
         show(ScrollView(this).apply { addView(page) })
         map = m
-        if (r.points.size > 1) m.post {
-            if (map !== m) return@post
+        if (r.points.size > 1) m.postDelayed({
+            if (map !== m) return@postDelayed
             val box = BoundingBox.fromGeoPoints(r.points.map { GeoPoint(it.lat, it.lon) })
             m.zoomToBoundingBox(box, false, dp(40))
             animateRoute(m, drawn, r)
-        }
+        }, 600)
         m.onResume()
     }
 }
