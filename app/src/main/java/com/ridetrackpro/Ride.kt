@@ -11,7 +11,8 @@ import java.util.TimeZone
 
 data class Point(
     val lat: Double, val lon: Double,
-    val time: Long = 0, val kmh: Double = 0.0, val alt: Double? = null
+    val time: Long = 0, val kmh: Double = 0.0, val alt: Double? = null,
+    val meters: Double = -1.0, val seconds: Long = -1, val accuracy: Double = -1.0, val slope: Double? = null
 )
 
 class Ride(val start: Long) {
@@ -29,7 +30,8 @@ class Ride(val start: Long) {
     fun toJson(): JSONObject = JSONObject()
         .put("start", start).put("seconds", seconds).put("meters", meters).put("max", maxKmh)
         .put("ascent", ascent).put("descent", descent).put("jolts", jolts).put("weather", weather).put("vehicle", vehicle)
-        .put("points", JSONArray(points.map { JSONArray().put(it.lat).put(it.lon).put(it.time).put(it.kmh).put(it.alt ?: JSONObject.NULL) }))
+        .put("points", JSONArray(points.map { JSONArray().put(it.lat).put(it.lon).put(it.time).put(it.kmh).put(it.alt ?: JSONObject.NULL)
+            .put(it.meters).put(it.seconds).put(it.accuracy).put(it.slope ?: JSONObject.NULL) }))
 
     companion object {
         fun fromJson(o: JSONObject) = Ride(o.getLong("start")).apply {
@@ -46,7 +48,9 @@ class Ride(val start: Long) {
                 val p = a.getJSONArray(i)
                 points.add(Point(
                     p.getDouble(0), p.getDouble(1), p.optLong(2), p.optDouble(3, 0.0),
-                    if (p.isNull(4)) null else p.getDouble(4)
+                    if (p.isNull(4)) null else p.getDouble(4),
+                    p.optDouble(5, -1.0), p.optLong(6, -1), p.optDouble(7, -1.0),
+                    if (p.isNull(8)) null else p.getDouble(8)
                 ))
             }
         }

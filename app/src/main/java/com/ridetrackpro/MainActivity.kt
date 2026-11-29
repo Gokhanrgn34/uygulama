@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.location.Location
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -53,6 +54,8 @@ class MainActivity : Activity(), SensorEventListener {
     private var extras: List<TextView> = emptyList()
     private var weatherText = "HAVA DURUMUNU GÖSTER"
     private var replay: Runnable? = null
+    private var liveLine: Polyline? = null
+    private var liveMarker: Marker? = null
     private var exportStart = 0L
     private val refresh = object : Runnable {
         override fun run() { update(); handler.postDelayed(this, 1000) }
@@ -120,6 +123,8 @@ class MainActivity : Activity(), SensorEventListener {
         map = null
         signal = null
         compass = null
+        liveLine = null
+        liveMarker = null
         gauge = null
         content.removeAllViews()
         view.alpha = 0f
@@ -135,8 +140,42 @@ class MainActivity : Activity(), SensorEventListener {
         page.addView(quality)
         val heading = text("", 14f, "#8A8F99")
         page.addView(heading)
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        val analog = ui.getBoolean("analog", true)
+        val onMap = ui.getBoolean("map", false)
+        val switches = row()
+        switches.addView(button(if (onMap) "GÖSTERGE EKRANI" else "HARİTA EKRANI", "#15171C") {
+            ui.edit().putBoolean("map", !onMap).apply()
+            showRide()
+        }.apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
+        switches.addView(button(if (analog) "DİJİTAL YAP" else "ANALOG YAP", "#15171C") {
+            ui.edit().putBoolean("analog", !analog).apply()
+            showRide()
+        }.apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
+        page.addView(switches)
         val g = GaugeView(this)
-        page.addView(g, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+        g.analog = analog
+        val stage = FrameLayout(this)
+        var live: MapView? = null
+        var track: Polyline? = null
+        var dot: Marker? = null
+        if (onMap) {
+            val m = newMap()
+            m.controller.setZoom(17.0)
+            m.controller.setCenter(lastPlace() ?: GeoPoint(39.0, 35.0))
+            if (TrackingService.ride == null && lastPlace() == null) m.controller.setZoom(6.0)
+            track = routeLine()
+            dot = positionMarker(m)
+            m.overlays.add(track)
+            m.overlays.add(dot)
+            stage.addView(m)
+            stage.addView(g, FrameLayout.LayoutParams(dp(130), dp(130), Gravity.BOTTOM or Gravity.END))
+            stage.addView(text("© OpenStreetMap", 10f, "#000000"), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START))
+            live = m
+        } else {
+            stage.addView(g)
+        }
+        page.addView(stage, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         val line = row()
         val values = listOf("MESAFE (km)", "SÜRE", "ORTALAMA", "EN YÜKSEK").map { title ->
             val box = LinearLayout(this).apply {
@@ -183,6 +222,10 @@ class MainActivity : Activity(), SensorEventListener {
         stats = values
         startButton = start
         stopButton = stop
+        map = live
+        liveLine = track
+        liveMarker = dot
+        live?.onResume()
         update()
     }
 
@@ -224,6 +267,36 @@ class MainActivity : Activity(), SensorEventListener {
         }.start()
     }
 
+    private fun newMap() = MapView(this).apply {
+        setTileSource(TileSourceFactory.MAPNIK)
+        setMultiTouchControls(true)
+    }
+
+    private fun routeLine() = Polyline().apply {
+        outlinePaint.color = Color.parseColor("#3E8BFF")
+        outlinePaint.strokeWidth = dp(5).toFloat()
+    }
+
+    private fun positionMarker(m: MapView) = Marker(m).apply {
+        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+        icon = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.WHITE)
+            setStroke(dp(4), Color.parseColor("#3E8BFF"))
+            setSize(dp(18), dp(18))
+        }
+        setInfoWindow(null)
+        position = lastPlace() ?: GeoPoint(39.0, 35.0)
+    }
+
+    private fun lastPlace(): GeoPoint? {
+        TrackingService.ride?.points?.lastOrNull()?.let { return GeoPoint(it.lat, it.lon) }
+        if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) return null
+        val manager = getSystemService(LocationManager::class.java)
+        return manager.getProviders(true).mapNotNull { manager.getLastKnownLocation(it) }
+            .maxByOrNull { it.time }?.let { GeoPoint(it.latitude, it.longitude) }
+    }
+
     private fun duration(s: Long) = String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
     private fun number(v: Double, digits: Int) = String.format(Locale.US, "%.${digits}f", v)
 
@@ -235,6 +308,15 @@ class MainActivity : Activity(), SensorEventListener {
         stats[1].text = duration(r?.seconds ?: 0)
         stats[2].text = number(r?.avgKmh ?: 0.0, 1)
         stats[3].text = number(r?.maxKmh ?: 0.0, 1)
+        val m = map
+        val line = liveLine
+        if (m != null && line != null && r != null && r.points.isNotEmpty()) {
+            val route = r.points.map { GeoPoint(it.lat, it.lon) }
+            line.setPoints(route)
+            liveMarker?.position = route.last()
+            m.controller.animateTo(route.last())
+            m.invalidate()
+        }
         extras[0].text = TrackingService.altitude?.let { number(it, 0) } ?: "–"
         extras[1].text = TrackingService.slope?.let { "%" + number(it, 0) } ?: "–"
         extras[2].text = r?.jolts?.toString() ?: "–"
@@ -360,27 +442,41 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     private fun addReplay(page: LinearLayout, m: MapView, r: Ride) {
-        val marker = Marker(m)
-        marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
-        marker.icon = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(Color.WHITE)
-            setStroke(dp(4), Color.parseColor("#3E8BFF"))
-            setSize(dp(18), dp(18))
-        }
-        marker.setInfoWindow(null)
+        val marker = positionMarker(m)
         m.overlays.add(marker)
-        val info = text("", 13f, "#8A8F99")
+        val info = text("", 14f)
+        info.background = card("#15171C")
+        info.setPadding(dp(10), dp(12), dp(10), dp(12))
         val bar = SeekBar(this).apply { max = r.points.size - 1 }
         val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
-        var rate = 5
+        var rate = 1
 
         fun moveTo(i: Int) {
             val p = r.points[i]
             marker.position = GeoPoint(p.lat, p.lon)
-            val time = if (p.time > 0) clock.format(Date(p.time)) + "  •  " else ""
-            val alt = p.alt?.let { "  •  rakım ${it.toInt()} m" } ?: ""
-            info.text = "$time${number(p.kmh, 1)} km/sa$alt"
+            val lines = mutableListOf<String>()
+            lines.add("HIZ  ${number(p.kmh, 1)} km/sa")
+            if (p.time > 0) lines.add("Saat  ${clock.format(Date(p.time))}")
+            if (p.seconds >= 0) lines.add("Geçen süre  ${duration(p.seconds)}")
+            if (p.meters >= 0) {
+                lines.add("Gidilen  ${number(p.meters / 1000, 2)} km  •  Kalan  ${number((r.meters - p.meters) / 1000, 2)} km")
+                if (p.seconds > 0) lines.add("O ana kadar ortalama  ${number(p.meters / p.seconds * 3.6, 1)} km/sa")
+            }
+            if (i > 0) {
+                val q = r.points[i - 1]
+                val dt = (p.time - q.time) / 1000.0
+                if (q.time > 0 && dt in 0.5..10.0) lines.add("İvme  ${number((p.kmh - q.kmh) / 3.6 / dt, 1)} m/s²")
+                val out = FloatArray(2)
+                Location.distanceBetween(q.lat, q.lon, p.lat, p.lon, out)
+                val degrees = (out[1] + 360) % 360
+                val names = listOf("K", "KD", "D", "GD", "G", "GB", "B", "KB")
+                lines.add("Yön  ${names[((degrees + 22.5) / 45).toInt() % 8]} (${degrees.toInt()}°)")
+            }
+            p.alt?.let { lines.add("Rakım  ${it.toInt()} m") }
+            p.slope?.let { lines.add("Eğim  %${number(it, 1)}") }
+            if (p.accuracy >= 0) lines.add("GPS doğruluğu  ±${p.accuracy.toInt()} m")
+            lines.add("Konum  ${number(p.lat, 5)}, ${number(p.lon, 5)}")
+            info.text = lines.joinToString("\n")
             m.invalidate()
         }
         bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -391,6 +487,12 @@ class MainActivity : Activity(), SensorEventListener {
             override fun onStartTrackingTouch(s: SeekBar) {}
             override fun onStopTrackingTouch(s: SeekBar) {}
         })
+
+        // Kayıttaki gerçek zaman aralığı; uzun duraklamalar 10 saniyeyle sınırlanır
+        fun wait(i: Int): Long {
+            val gap = r.points[minOf(i + 1, bar.max)].time - r.points[i].time
+            return (if (r.points[i].time > 0) gap.coerceIn(100, 10_000) else 1000L) / rate
+        }
 
         val controls = row()
         lateinit var play: TextView
@@ -403,25 +505,25 @@ class MainActivity : Activity(), SensorEventListener {
                 val step = object : Runnable {
                     override fun run() {
                         bar.progress = minOf(bar.progress + 1, bar.max)
-                        if (bar.progress < bar.max) handler.postDelayed(this, 1000L / rate)
+                        if (bar.progress < bar.max) handler.postDelayed(this, wait(bar.progress))
                         else { replay = null; play.text = "OYNAT" }
                     }
                 }
                 replay = step
                 play.text = "DURAKLAT"
-                handler.post(step)
+                handler.postDelayed(step, wait(bar.progress))
             }
         }
         lateinit var speed: TextView
         speed = button("HIZ ${rate}x", "#15171C") {
-            rate = when (rate) { 5 -> 20; 20 -> 60; else -> 5 }
+            rate = when (rate) { 1 -> 5; 5 -> 20; 20 -> 60; else -> 1 }
             speed.text = "HIZ ${rate}x"
         }
         controls.addView(play, cell())
         controls.addView(speed, cell())
-        page.addView(info)
         page.addView(bar)
         page.addView(controls)
+        page.addView(info)
         moveTo(0)
     }
 

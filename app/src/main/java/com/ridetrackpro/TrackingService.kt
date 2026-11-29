@@ -138,7 +138,10 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
     }
 
     private fun point(l: Location) =
-        Point(l.latitude, l.longitude, l.time, speedKmh, if (l.hasAltitude()) l.altitude else null)
+        Point(
+            l.latitude, l.longitude, l.time, speedKmh, if (l.hasAltitude()) l.altitude else null,
+            ride?.meters ?: -1.0, ride?.seconds ?: -1, l.accuracy.toDouble(), slope
+        )
 
     /** Gürültüyü yumuşatır; yalnızca eşiği aşan değişimleri tırmanış/iniş sayar. */
     private fun height(raw: Double, weight: Double, threshold: Double) {
