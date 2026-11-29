@@ -24,6 +24,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.ViewOutlineProvider
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -152,6 +153,11 @@ class MainActivity : Activity(), SensorEventListener {
             ui.edit().putBoolean("analog", !analog).apply()
             showRide()
         }.apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
+        val tilted = ui.getBoolean("tilt", false)
+        if (onMap) switches.addView(button(if (tilted) "2D YAP" else "3D YAP", "#15171C") {
+            ui.edit().putBoolean("tilt", !tilted).apply()
+            showRide()
+        }.apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
         page.addView(switches)
         val g = GaugeView(this)
         g.analog = analog
@@ -169,6 +175,15 @@ class MainActivity : Activity(), SensorEventListener {
             m.overlays.add(track)
             m.overlays.add(dot)
             stage.addView(m)
+            if (tilted) {
+                // Eğik (perspektif) görünüm: harita yatırılır, boş kenar kalmasın diye büyütülür
+                m.cameraDistance = dp(6000).toFloat()
+                m.rotationX = 45f
+                m.scaleX = 1.9f
+                m.scaleY = 1.9f
+                stage.outlineProvider = ViewOutlineProvider.BOUNDS
+                stage.clipToOutline = true
+            }
             stage.addView(g, FrameLayout.LayoutParams(dp(130), dp(130), Gravity.BOTTOM or Gravity.END))
             stage.addView(text("© OpenStreetMap", 10f, "#000000"), FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.BOTTOM or Gravity.START))
             live = m
@@ -315,6 +330,14 @@ class MainActivity : Activity(), SensorEventListener {
             line.setPoints(route)
             liveMarker?.position = route.last()
             m.controller.animateTo(route.last())
+            // 3D görünümde gidiş yönü yukarıda kalsın
+            if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("tilt", false) && r.points.size > 1) {
+                val a = r.points[r.points.size - 2]
+                val b = r.points.last()
+                val out = FloatArray(2)
+                Location.distanceBetween(a.lat, a.lon, b.lat, b.lon, out)
+                m.mapOrientation = -out[1]
+            }
             m.invalidate()
         }
         extras[0].text = TrackingService.altitude?.let { number(it, 0) } ?: "–"
