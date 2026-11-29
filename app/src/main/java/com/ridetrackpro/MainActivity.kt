@@ -15,6 +15,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.Geocoder
 import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
@@ -35,12 +36,14 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -84,6 +87,8 @@ class MainActivity : Activity(), SensorEventListener {
         extra.addView(button("VİDEO", "#15171C") { startActivity(Intent(this, VideoActivity::class.java)) }
             .apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
         extra.addView(button("YAPAY ZEKÂ", "#15171C") { showAssistant() }
+            .apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
+        extra.addView(button("KONUM PAYLAŞ", "#15171C") { shareLocation() }
             .apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
         root.addView(extra)
         setContentView(root)
@@ -475,12 +480,12 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun dateOf(r: Ride) = SimpleDateFormat("d MMMM yyyy, HH:mm", Locale("tr", "TR")).format(Date(r.start))
 
-    private fun roughMarker(m: MapView, place: GeoPoint, color: String) = Marker(m).apply {
+    private fun roughMarker(m: MapView, place: GeoPoint, color: String, size: Int = 12) = Marker(m).apply {
         setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
         icon = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.parseColor(color))
-            setSize(dp(12), dp(12))
+            setSize(dp(size), dp(size))
         }
         setInfoWindow(null)
         position = place
@@ -603,6 +608,49 @@ class MainActivity : Activity(), SensorEventListener {
         show(ScrollView(this).apply { addView(page) })
     }
 
+    /** Telefonun adres servisi; internet yoksa veya bulunamazsa bunu söyler. */
+    @Suppress("DEPRECATION")
+    private fun address(p: Point): String = runCatching {
+        Geocoder(this, Locale("tr", "TR")).getFromLocation(p.lat, p.lon, 1)?.firstOrNull()?.getAddressLine(0)
+    }.getOrNull() ?: "adres alınamadı"
+
+    private fun shareRide(r: Ride, addresses: String) {
+        val summary = "RideTrack Pro sürüşü\n${dateOf(r)}\n${number(r.meters / 1000, 2)} km  •  ${duration(r.seconds)}\n" +
+            "Ortalama ${number(r.avgKmh, 1)} km/sa  •  En yüksek ${number(r.maxKmh, 1)} km/sa"
+        val choices = arrayOf("Yalnızca özet (konum yok)", "Özet + adresler", "Özet + rota dosyası (GPX)")
+        AlertDialog.Builder(this)
+            .setTitle("Adres ve rota evinizi belli edebilir")
+            .setItems(choices) { _, i ->
+                val intent = Intent(Intent.ACTION_SEND).setType("text/plain")
+                    .putExtra(Intent.EXTRA_TEXT, if (i == 1 && addresses.isNotEmpty()) "$summary\n$addresses" else summary)
+                if (i == 2) {
+                    val folder = File(cacheDir, "share").apply { mkdirs() }
+                    val file = File(folder, "surus.gpx").apply { writeText(r.toGpx()) }
+                    intent.setType("application/octet-stream")
+                        .putExtra(Intent.EXTRA_STREAM, FileProvider.getUriForFile(this, "$packageName.files", file))
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(intent, "Sürüşü paylaş"))
+            }.show()
+    }
+
+    private fun shareLocation() {
+        val here = lastPlace()
+        if (here == null) {
+            Toast.makeText(this, "Konum yok. Sürüşü başlatıp tekrar deneyin.", Toast.LENGTH_LONG).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Konum paylaş")
+            .setMessage("Bu, anlık son konumunuzu gönderir; hareket ettikçe güncellenmez. Canlı takip için WhatsApp'ta ataç > Konum > Canlı konum kullanın.")
+            .setPositiveButton("Gönder") { _, _ ->
+                val link = String.format(Locale.US, "https://maps.google.com/?q=%.6f,%.6f", here.latitude, here.longitude)
+                val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Konumum: $link")
+                startActivity(Intent.createChooser(intent, "Konumu paylaş"))
+            }
+            .setNegativeButton("Vazgeç", null).show()
+    }
+
     private fun showVehicle() {
         val saved = Vehicle.load(this)
         val page = column()
@@ -690,7 +738,8 @@ class MainActivity : Activity(), SensorEventListener {
         replay = null
     }
 
-    private fun addReplay(page: LinearLayout, m: MapView, r: Ride) {
+    private fun addReplay(page: LinearLayout, m: MapView, r: Ride, drawn: Polyline) {
+        val route = r.points.map { GeoPoint(it.lat, it.lon) }
         val marker = positionMarker(m)
         m.overlays.add(marker)
         val info = text("", 14f)
@@ -703,6 +752,7 @@ class MainActivity : Activity(), SensorEventListener {
         fun moveTo(i: Int) {
             val p = r.points[i]
             marker.position = GeoPoint(p.lat, p.lon)
+            drawn.setPoints(route.subList(0, i + 1))
             val lines = mutableListOf<String>()
             lines.add("HIZ  ${number(p.kmh, 1)} km/sa")
             if (p.time > 0) lines.add("Saat  ${clock.format(Date(p.time))}")
@@ -944,7 +994,7 @@ class MainActivity : Activity(), SensorEventListener {
             val route = r.points.map { GeoPoint(it.lat, it.lon) }
             val line = Polyline()
             line.setPoints(route)
-            line.outlinePaint.color = Color.parseColor("#3E8BFF")
+            line.outlinePaint.color = Color.parseColor("#553E8BFF")
             line.outlinePaint.strokeWidth = dp(5).toFloat()
             m.overlays.add(line)
             m.controller.setCenter(route.first())
@@ -952,8 +1002,26 @@ class MainActivity : Activity(), SensorEventListener {
         m.setOnTouchListener { v, _ -> v.parent.requestDisallowInterceptTouchEvent(true); false }
         page.addView(m, LinearLayout.LayoutParams(MATCH_PARENT, dp(320)))
         page.addView(text("© OpenStreetMap katkıda bulunanlar", 10f, "#8A8F99"))
+        val drawn = routeLine()
+        m.overlays.add(drawn)
+        r.points.firstOrNull()?.let { m.overlays.add(roughMarker(m, GeoPoint(it.lat, it.lon), "#22C55E", 20)) }
+        r.points.lastOrNull()?.let { m.overlays.add(roughMarker(m, GeoPoint(it.lat, it.lon), "#EF4444", 20)) }
         r.rough.forEach { m.overlays.add(roughMarker(m, GeoPoint(it.lat, it.lon), "#FFB020")) }
-        if (r.points.size > 1) addReplay(page, m, r)
+        var addresses = ""
+        if (r.points.isNotEmpty()) {
+            val places = text("Adresler alınıyor…", 13f).apply { gravity = Gravity.START }
+            page.addView(places)
+            Thread {
+                val from = address(r.points.first())
+                val to = address(r.points.last())
+                handler.post {
+                    addresses = "Başlangıç: $from\nBitiş: $to"
+                    places.text = "🟢 Başlangıç: $from\n🔴 Bitiş: $to"
+                }
+            }.start()
+        }
+        if (r.points.size > 1) addReplay(page, m, r, drawn)
+        page.addView(button("SÜRÜŞÜ PAYLAŞ", "#2F6FE0") { shareRide(r, addresses) })
         val actions = row()
         actions.addView(button("GPX KAYDET", "#15171C") { export(r) }, cell())
         actions.addView(button("KAYDI SİL", "#B3303A") {

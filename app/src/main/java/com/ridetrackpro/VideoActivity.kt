@@ -1,7 +1,9 @@
 package com.ridetrackpro
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
@@ -15,16 +17,22 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.provider.MediaStore
+import android.util.Rational
+import android.view.Surface
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraEffect
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.effects.OverlayEffect
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
@@ -94,6 +102,26 @@ class VideoActivity : ComponentActivity() {
         val bottom = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
         bottom.bottomMargin = (48 * resources.displayMetrics.density).toInt()
         root.addView(button, bottom)
+        val ride = Button(this)
+        fun label() { ride.text = if (TrackingService.ride == null) "SÜRÜŞÜ BAŞLAT" else "SÜRÜŞÜ BİTİR" }
+        fun send(action: String) {
+            val intent = Intent(this, TrackingService::class.java).setAction(action)
+            if (action == TrackingService.START) startForegroundService(intent) else startService(intent)
+            handler.postDelayed({ label() }, 500)
+        }
+        ride.setOnClickListener {
+            if (TrackingService.ride != null) {
+                AlertDialog.Builder(this).setMessage("Sürüş bitirilip kaydedilsin mi?")
+                    .setPositiveButton("Bitir") { _, _ -> send(TrackingService.STOP) }
+                    .setNegativeButton("Devam et", null).show()
+            } else if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+                toast("Konum izni için sürüşü önce SÜRÜŞ ekranından başlatın")
+            } else send(TrackingService.START)
+        }
+        label()
+        val top = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        top.bottomMargin = (110 * resources.displayMetrics.density).toInt()
+        root.addView(ride, top)
         setContentView(root)
 
         val wanted = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
@@ -119,9 +147,15 @@ class VideoActivity : ComponentActivity() {
         future.addListener({
             try {
                 val provider = future.get()
-                val view = Preview.Builder().build()
+                val view = Preview.Builder()
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+                            .build()
+                    ).build()
                 view.setSurfaceProvider(preview.surfaceProvider)
                 val recorder = Recorder.Builder()
+                    .setAspectRatio(AspectRatio.RATIO_16_9)
                     .setQualitySelector(QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)))
                     .build()
                 val video = VideoCapture.withOutput(recorder)
@@ -144,7 +178,8 @@ class VideoActivity : ComponentActivity() {
                     drawInfo(canvas, min(width, height))
                     true
                 }
-                val group = UseCaseGroup.Builder().addUseCase(view).addUseCase(video).addEffect(overlay).build()
+                val port = ViewPort.Builder(Rational(9, 16), Surface.ROTATION_0).build()
+                val group = UseCaseGroup.Builder().setViewPort(port).addUseCase(view).addUseCase(video).addEffect(overlay).build()
                 provider.unbindAll()
                 provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group)
                 effect = overlay
@@ -161,24 +196,31 @@ class VideoActivity : ComponentActivity() {
         val big = base * 0.075f
         val little = base * 0.032f
         val pad = base * 0.03f
+        val margin = base * 0.08f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        // Kutu genişliği en uzun satıra göre ölçülür, yazı dışarı taşmaz
+        paint.textSize = big
+        var widest = maxOf(paint.measureText(now.speed), paint.measureText(now.distance))
+        paint.textSize = little
+        for (line in now.small) widest = maxOf(widest, paint.measureText(line))
         paint.color = Color.parseColor("#88000000")
         val boxHeight = pad * 2 + big * 2.3f + now.small.size * little * 1.35f
-        canvas.drawRoundRect(RectF(pad, pad, base * 0.62f, pad + boxHeight), pad, pad, paint)
+        canvas.translate(margin, margin)
+        canvas.drawRoundRect(RectF(0f, 0f, widest + pad * 2, boxHeight), pad, pad, paint)
         paint.color = Color.WHITE
-        var y = pad * 1.5f + big
+        var y = pad * 0.5f + big
         paint.textSize = big
-        canvas.drawText(now.speed, pad * 2, y, paint)
+        canvas.drawText(now.speed, pad, y, paint)
         y += big * 1.1f
         paint.color = Color.parseColor("#7FB2FF")
         paint.textSize = if (now.small.size > 1) big else little * 1.4f
-        canvas.drawText(now.distance, pad * 2, y, paint)
+        canvas.drawText(now.distance, pad, y, paint)
         paint.color = Color.WHITE
         paint.textSize = little
         y += little * 0.5f
         for (line in now.small) {
             y += little * 1.35f
-            canvas.drawText(line, pad * 2, y, paint)
+            canvas.drawText(line, pad, y, paint)
         }
     }
 
