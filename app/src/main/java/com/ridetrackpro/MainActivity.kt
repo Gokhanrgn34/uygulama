@@ -1,18 +1,24 @@
 package com.ridetrackpro
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.location.GnssStatus
 import android.location.Location
+import android.location.LocationListener
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -27,6 +33,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
+import android.text.TextUtils
+import android.util.Rational
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -34,7 +42,11 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.PopupMenu
+import android.widget.TextClock
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -67,6 +79,10 @@ class MainActivity : Activity(), SensorEventListener {
     private var stopButton: TextView? = null
     private var map: MapView? = null
     private var signal: TextView? = null
+    private var satsUsed = 0
+    private var satsSeen = 0
+    private lateinit var shell: View
+    private lateinit var mini: TextView
     private var way: TextView? = null
     private var compass: TextView? = null
     private var extras: List<TextView> = emptyList()
@@ -85,38 +101,128 @@ class MainActivity : Activity(), SensorEventListener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Theme.load(this)
+        setTheme(if (Theme.base.light) R.style.AppLight else R.style.App)
+        window.statusBarColor = Theme.color(Theme.base.bg)
+        window.navigationBarColor = Theme.color(Theme.base.bg)
+        window.setBackgroundDrawable(ColorDrawable(Theme.color(Theme.base.bg)))
         Configuration.getInstance().userAgentValue = packageName
         exportStart = savedInstanceState?.getLong("export") ?: 0L
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true }
+        val bar = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(6), dp(8), 0) }
+        fun icon(label: String, action: () -> Unit) = button(label, "#15171C", action)
+            .apply { textSize = 16f; letterSpacing = 0f; setPadding(dp(14), dp(8), dp(14), dp(8)) }
+        val gap = { LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(6) } }
+        bar.addView(icon("⧉") { minimize() }, gap())
+        bar.addView(icon("HUD") { startActivity(Intent(this, HudActivity::class.java)) }, gap())
+        val middle: TextView = if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("clock", true)) {
+            TextClock(this).apply { format24Hour = "HH:mm"; format12Hour = "HH:mm"; textSize = 18f; gravity = Gravity.CENTER; setTextColor(Theme.color("#FFFFFF")) }
+        } else text("RIDETRACK", 14f, "#8A8F99")
+        bar.addView(middle, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        bar.addView(icon("⋮") { showSettings() })
+        root.addView(bar)
         content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         val tabs = row()
         tabs.addView(button("SÜRÜŞ", "#15171C") { showRide() }, cell())
-        tabs.addView(button("ARACIM", "#15171C") { showVehicle() }, cell())
-        tabs.addView(button("KAYITLARIM", "#15171C") { showHistory() }, cell())
+        tabs.addView(button("VİDEO", "#15171C") { startActivity(Intent(this, VideoActivity::class.java)) }, cell())
+        tabs.addView(button("GEÇMİŞ", "#15171C") { showHistory() }, cell())
         root.addView(tabs)
-        val extra = row()
-        extra.addView(button("VİDEO", "#15171C") { startActivity(Intent(this, VideoActivity::class.java)) }
-            .apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
-        extra.addView(button("YAPAY ZEKÂ", "#15171C") { showAssistant() }
-            .apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
-        extra.addView(button("KONUM PAYLAŞ", "#15171C") { shareLocation() }
-            .apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
-        root.addView(extra)
-        setContentView(root)
-        showRide()
+        shell = root
+        mini = text("", 28f).apply { setBackgroundColor(Theme.color("#15171C")); visibility = View.GONE }
+        setContentView(FrameLayout(this).apply { addView(root); addView(mini) })
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        if (ui.getBoolean("openSettings", false)) {
+            ui.edit().putBoolean("openSettings", false).apply()
+            showSettings()
+        } else showRide()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        handler.removeCallbacks(refresh)
+        handler.post(refresh)
+    }
+
+    override fun onStop() {
+        handler.removeCallbacks(refresh)
+        super.onStop()
+    }
+
+    private fun minimize() {
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            Toast.makeText(this, "Bu telefon küçük pencereyi desteklemiyor", Toast.LENGTH_LONG).show()
+            return
+        }
+        val ok = runCatching {
+            enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(1, 1)).build())
+        }.getOrDefault(false)
+        if (!ok) Toast.makeText(this, "Küçük pencere açılamadı. Uygulama izinlerinden etkinleştirin.", Toast.LENGTH_LONG).show()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (TrackingService.ride != null) minimize()
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        shell.visibility = if (isInPictureInPictureMode) View.GONE else View.VISIBLE
+        mini.visibility = if (isInPictureInPictureMode) View.VISIBLE else View.GONE
+        update()
+    }
+
+    @Deprecated("Basit geri davranışı")
+    override fun onBackPressed() {
+        if (gauge == null) showRide() else @Suppress("DEPRECATION") super.onBackPressed()
+    }
+
+    private val idle = object : LocationListener {
+        override fun onLocationChanged(location: Location) {}
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+        @Deprecated("Eski sürümler için")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+    }
+
+    private val satellites = object : GnssStatus.Callback() {
+        override fun onSatelliteStatusChanged(status: GnssStatus) {
+            satsSeen = status.satelliteCount
+            satsUsed = (0 until status.satelliteCount).count { status.usedInFix(it) }
+        }
+    }
+
+    private fun satelliteText(): String {
+        val bars = when {
+            satsUsed >= 14 -> 4
+            satsUsed >= 10 -> 3
+            satsUsed >= 7 -> 2
+            satsUsed >= 4 -> 1
+            else -> 0
+        }
+        return "▮".repeat(bars) + "▯".repeat(4 - bars) + "  Uydu $satsUsed/$satsSeen"
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun watchSatellites() {
+        if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) return
+        runCatching {
+            val manager = getSystemService(LocationManager::class.java)
+            manager.registerGnssStatusCallback(satellites, handler)
+            manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, idle, Looper.getMainLooper())
+        }
     }
 
     override fun onResume() {
         super.onResume()
         map?.onResume()
-        handler.post(refresh)
+        watchSatellites()
         val sensors = getSystemService(SensorManager::class.java)
         sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let {
             sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
         }
     }
-    override fun onPause() { parkDialog?.dismiss(); getSystemService(SensorManager::class.java).unregisterListener(this); stopReplay(); handler.removeCallbacks(refresh); map?.onPause(); super.onPause() }
+    override fun onPause() { parkDialog?.dismiss(); getSystemService(SensorManager::class.java).unregisterListener(this); stopReplay(); getSystemService(LocationManager::class.java).let { it.unregisterGnssStatusCallback(satellites); it.removeUpdates(idle) }; map?.onPause(); super.onPause() }
 
     private fun column() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -124,17 +230,19 @@ class MainActivity : Activity(), SensorEventListener {
     }
     private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
     private fun cell() = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) }
-    private fun card(color: String) = GradientDrawable().apply { setColor(Color.parseColor(color)); cornerRadius = dp(14).toFloat() }
+    private fun card(color: String) = GradientDrawable().apply { setColor(Theme.color(color)); cornerRadius = dp(14).toFloat() }
 
     private fun text(value: String, size: Float, color: String = "#FFFFFF") = TextView(this).apply {
         text = value
         textSize = size
-        setTextColor(Color.parseColor(color))
+        setTextColor(Theme.color(color))
         gravity = Gravity.CENTER
     }
 
     private fun button(label: String, color: String, action: () -> Unit) = text(label, 15f).apply {
         background = card(color)
+        // Renkli düğmelerde yazı hep beyaz
+        if (color != "#15171C") setTextColor(Color.WHITE)
         letterSpacing = 0.12f
         setPadding(dp(12), dp(18), dp(12), dp(18))
         setOnClickListener { v ->
@@ -164,7 +272,6 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun showRide() {
         val page = column()
-        page.addView(text("RIDETRACK PRO", 14f, "#8A8F99").apply { letterSpacing = 0.3f })
         val quality = text("", 12f, "#8A8F99")
         page.addView(quality)
         val heading = text("", 14f, "#8A8F99")
@@ -189,6 +296,7 @@ class MainActivity : Activity(), SensorEventListener {
         page.addView(switches)
         val g = GaugeView(this)
         g.analog = analog
+        g.max = ui.getInt("range", 60).toFloat()
         val guide = text("", 18f, "#7FB2FF")
         page.addView(guide)
         guide.setOnClickListener {
@@ -375,8 +483,10 @@ class MainActivity : Activity(), SensorEventListener {
     private fun number(v: Double, digits: Int) = String.format(Locale.US, "%.${digits}f", v)
 
     private fun update() {
-        val g = gauge ?: return
         val r = TrackingService.ride
+        mini.text = if (r == null) "Kayıt yok" else
+            "${TrackingService.speedKmh.toInt()} km/sa\n${number(r.meters / 1000, 2)} km\n${duration(r.seconds)}"
+        val g = gauge ?: return
         if (SystemClock.elapsedRealtime() - TrackingService.fixAt <= 5000) g.setSpeed(TrackingService.speedKmh.toFloat())
         stats[0].text = number((r?.meters ?: 0.0) / 1000, 2)
         stats[1].text = duration(r?.seconds ?: 0)
@@ -424,6 +534,7 @@ class MainActivity : Activity(), SensorEventListener {
             acc <= 30f -> "● GPS orta (±${acc.toInt()} m)"
             else -> "● GPS zayıf, mesafe sayılmıyor (±${acc.toInt()} m)"
         }
+        signal?.append("\n" + satelliteText())
         if (stale) g.setSpeed(0f)
     }
 
@@ -517,7 +628,7 @@ class MainActivity : Activity(), SensorEventListener {
         })
         val question = EditText(this).apply {
             hint = "Örn: Geçen haftaya göre nasılım?"
-            setTextColor(Color.WHITE)
+            setTextColor(Theme.color("#FFFFFF"))
             setHintTextColor(Color.GRAY)
         }
         page.addView(question, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
@@ -613,112 +724,6 @@ class MainActivity : Activity(), SensorEventListener {
             }.show()
     }
 
-    private fun shareLocation() {
-        val here = lastPlace()
-        if (here == null) {
-            Toast.makeText(this, "Konum yok. Sürüşü başlatıp tekrar deneyin.", Toast.LENGTH_LONG).show()
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Konum paylaş")
-            .setMessage("Bu, anlık son konumunuzu gönderir; hareket ettikçe güncellenmez. Canlı takip için WhatsApp'ta ataç > Konum > Canlı konum kullanın.")
-            .setPositiveButton("Gönder") { _, _ ->
-                val link = String.format(Locale.US, "https://maps.google.com/?q=%.6f,%.6f", here.latitude, here.longitude)
-                val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "Konumum: $link")
-                startActivity(Intent.createChooser(intent, "Konumu paylaş"))
-            }
-            .setNegativeButton("Vazgeç", null).show()
-    }
-
-    /** Telefon araçta ve bu ekran açıkken hareket olursa alarm çalar. */
-    private fun parkAlarm() {
-        val sensors = getSystemService(SensorManager::class.java)
-        val sensor = sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
-        if (sensor == null) {
-            Toast.makeText(this, "Bu telefonda hareket sensörü yok", Toast.LENGTH_LONG).show()
-            return
-        }
-        val tone = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 100) }.getOrNull()
-        val armedAt = SystemClock.elapsedRealtime() + 10_000
-        var ringing = false
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Park alarmı")
-            .setMessage("10 saniye sonra devreye girer. Uygulama açık ve ekran açık kalmalı.")
-            .setNegativeButton("ALARMI KAPAT", null)
-            .setCancelable(false)
-            .create()
-        val ring = object : Runnable {
-            override fun run() {
-                tone?.startTone(ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK, 900)
-                handler.postDelayed(this, 1000)
-            }
-        }
-        val listener = object : SensorEventListener {
-            override fun onSensorChanged(e: SensorEvent) {
-                val force = abs(e.values[0]) + abs(e.values[1]) + abs(e.values[2])
-                if (!ringing && SystemClock.elapsedRealtime() > armedAt && force > 2.5f) {
-                    ringing = true
-                    dialog.setMessage("⚠ HAREKET ALGILANDI")
-                    handler.post(ring)
-                }
-            }
-            override fun onAccuracyChanged(s: Sensor?, a: Int) {}
-        }
-        dialog.setOnDismissListener {
-            sensors.unregisterListener(listener)
-            handler.removeCallbacks(ring)
-            tone?.release()
-            parkDialog = null
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-        parkDialog = dialog
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        sensors.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
-        dialog.show()
-    }
-
-    private fun openMaps(url: String) {
-        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            .onFailure { Toast.makeText(this, "Harita açılamadı", Toast.LENGTH_LONG).show() }
-    }
-
-    /** Rotayı başlangıçtan bitişe her karede ara nokta hesaplayarak akıcı çizer. */
-    private fun animateRoute(m: MapView, drawn: Polyline, r: Ride) {
-        stopReplay()
-        val route = r.points.map { GeoPoint(it.lat, it.lon) }
-        val along = DoubleArray(route.size)
-        for (i in 1 until route.size) along[i] = along[i - 1] + route[i - 1].distanceToAsDouble(route[i])
-        val total = along.last()
-        if (total <= 0) return
-        val head = roughMarker(m, route.first(), "#FFFFFF", 16)
-        m.overlays.add(head)
-        routeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = (total * 4).toLong().coerceIn(4000, 15000)
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener {
-                val target = (it.animatedValue as Float) * total
-                var i = along.binarySearch(target)
-                if (i < 0) i = -i - 2
-                i = i.coerceIn(0, route.size - 2)
-                val span = along[i + 1] - along[i]
-                val f = if (span > 0) ((target - along[i]) / span).coerceIn(0.0, 1.0) else 0.0
-                val a = route[i]
-                val b = route[i + 1]
-                val tip = GeoPoint(a.latitude + (b.latitude - a.latitude) * f, a.longitude + (b.longitude - a.longitude) * f)
-                drawn.setPoints(route.subList(0, i + 1) + tip)
-                head.position = tip
-                m.invalidate()
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    m.overlays.remove(head)
-                    m.invalidate()
-                }
-            })
-            start()
-        }
-    }
-
     private fun showVehicle() {
         val saved = Vehicle.load(this)
         val page = column()
@@ -727,7 +732,7 @@ class MainActivity : Activity(), SensorEventListener {
             page.addView(text(label, 11f, "#8A8F99").apply { gravity = Gravity.START })
             val input = EditText(this).apply {
                 setText(value)
-                setTextColor(Color.WHITE)
+                setTextColor(Theme.color("#FFFFFF"))
                 inputType = if (numeric) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT
                 setSingleLine()
             }
@@ -782,21 +787,6 @@ class MainActivity : Activity(), SensorEventListener {
         })
         page.addView(text("Menzil kaba bir tahmindir; bataryadan okunmaz. Hız, yokuş, hava ve batarya yaşı sonucu değiştirir.", 11f, "#8A8F99"))
         showEstimate(saved)
-        val ui = getSharedPreferences("ui", MODE_PRIVATE)
-        fun voiceLabel() = if (ui.getBoolean("voice", false)) "SESLİ BİLGİ: AÇIK" else "SESLİ BİLGİ: KAPALI"
-        lateinit var speak: TextView
-        speak = button(voiceLabel(), "#15171C") {
-            ui.edit().putBoolean("voice", !ui.getBoolean("voice", false)).apply()
-            speak.text = voiceLabel()
-            Toast.makeText(this, "Sonraki sürüşte geçerli olur", Toast.LENGTH_SHORT).show()
-        }
-        page.addView(speak)
-        page.addView(button("PARK ALARMI KUR", "#B3303A") { parkAlarm() })
-        val limit = field("Hız uyarısı (km/sa, 0 = kapalı)", ui.getInt("limit", 0).toString(), true)
-        page.addView(button("HIZ UYARISINI KAYDET", "#15171C") {
-            ui.edit().putInt("limit", limit.text.toString().toIntOrNull() ?: 0).apply()
-            Toast.makeText(this, "Kaydedildi", Toast.LENGTH_SHORT).show()
-        })
         show(ScrollView(this).apply { addView(page) })
     }
 
@@ -961,83 +951,258 @@ class MainActivity : Activity(), SensorEventListener {
         outState.putLong("export", exportStart)
     }
 
+    private fun spaced(top: Int = 8) = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(top) }
+
+    private fun small(label: String, action: () -> Unit) = button(label, "#15171C", action)
+        .apply { textSize = 18f; letterSpacing = 0f; setPadding(dp(14), dp(8), dp(14), dp(8)) }
+
     private fun showHistory() {
         val list = column()
         val rides = Store.all(this).filter { it.start != TrackingService.ride?.start }
-        if (rides.isNotEmpty()) {
-            val now = System.currentTimeMillis()
-            val day = 86_400_000L
-            fun summary(title: String, from: Long, to: Long): String {
-                val part = rides.filter { it.start in from until to }
-                val load = part.sumOf { Analysis.score(it) ?: 0 }
-                return "$title: ${part.size} sürüş, ${number(part.sumOf { it.meters } / 1000, 1)} km, yük $load"
+        val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(text("Geçmiş", 24f).apply { gravity = Gravity.START }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        head.addView(small("ARAÇLAR") { historyTools() }.apply { textSize = 12f })
+        head.addView(small("🗑") { deleteAll() }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) })
+        list.addView(head)
+
+        val now = System.currentTimeMillis()
+        val week = rides.filter { it.start >= now - 7 * 86_400_000L }.sumOf { it.meters } / 1000
+        val goal = getSharedPreferences("ui", MODE_PRIVATE).getInt("goal", 0)
+        list.addView(text("Son 7 gün: ${number(week, 1)} km" + if (goal > 0) " / hedef $goal km" else "", 13f, "#8A8F99"), spaced())
+        if (goal > 0) {
+            val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+            progress.max = 1000
+            progress.progressTintList = ColorStateList.valueOf(Theme.color("#3E8BFF"))
+            list.addView(progress, spaced(0))
+            ObjectAnimator.ofInt(progress, "progress", 0, (week / goal * 1000).toInt().coerceAtMost(1000)).setDuration(900).start()
+        }
+        if (rides.isEmpty()) list.addView(text("Henüz kayıt yok", 16f, "#8A8F99"), spaced(40))
+
+        val day = SimpleDateFormat("d MMM yyyy", Locale("tr", "TR"))
+        val clock = SimpleDateFormat("HH:mm", Locale.US)
+        val missing = mutableListOf<Triple<Ride, TextView, TextView>>()
+        var lastDay = ""
+        rides.take(100).forEachIndexed { i, r ->
+            val date = day.format(Date(r.start))
+            if (date != lastDay) {
+                lastDay = date
+                list.addView(text(date, 13f, "#8A8F99"), spaced(16))
             }
-            val totals = text(
-                summary("Son 7 gün", now - 7 * day, now + day) + "\n" +
-                    summary("Önceki 7 gün", now - 14 * day, now - 7 * day) + "\n" +
-                    "Toplam: ${number(rides.sumOf { it.meters } / 1000, 1)} km  •  En uzun: ${number(rides.maxOf { it.meters } / 1000, 1)} km",
-                13f
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = card("#15171C")
+                setPadding(dp(16), dp(10), dp(10), dp(14))
+                setOnClickListener { showDetail(r) }
+            }
+            val top = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            top.addView(
+                text((if (r.favorite) "★ " else "") + r.name.ifEmpty { "Başlıksız" }, 18f).apply { gravity = Gravity.START },
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
             )
-            totals.background = card("#1B2740")
-            totals.setPadding(dp(12), dp(14), dp(12), dp(14))
-            list.addView(totals, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
-            val ui = getSharedPreferences("ui", MODE_PRIVATE)
-            val goal = ui.getInt("goal", 0)
-            val done = rides.filter { it.start >= now - 7 * day }.sumOf { it.meters } / 1000
-            list.addView(text(
-                if (goal > 0) "HEDEF (7 gün): ${number(done, 1)} / $goal km  •  değiştirmek için dokun" else "HAFTALIK HEDEF KOY",
-                13f, "#8A8F99"
-            ).apply {
-                setPadding(0, dp(6), 0, dp(6))
-                setOnClickListener {
-                    ask("Haftalık hedef (km, 0 = kapalı)", goal.toString(), InputType.TYPE_CLASS_NUMBER) {
+            val more = text("⋮", 22f).apply { setPadding(dp(14), 0, dp(10), 0) }
+            more.setOnClickListener { rideMenu(more, r) }
+            top.addView(more)
+            box.addView(top)
+            box.addView(text("〰 ${number(r.meters / 1000, 2)} km        ⏱ ${duration(r.seconds)}", 17f).apply { gravity = Gravity.START }, spaced(4))
+
+            fun place(time: Long, address: String, color: Int): TextView {
+                val line = row()
+                line.addView(TextView(this).apply { text = "●"; textSize = 18f; setTextColor(color); setPadding(0, 0, dp(10), 0) })
+                val value = text(address.ifEmpty { "adres alınıyor…" }, 13f).apply {
+                    gravity = Gravity.START
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }
+                val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                side.addView(text(clock.format(Date(time)), 12f, "#8A8F99").apply { gravity = Gravity.START })
+                side.addView(value)
+                line.addView(side, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                box.addView(line, spaced(8))
+                return value
+            }
+            if (r.points.isNotEmpty()) {
+                val end = r.points.last().time.takeIf { it > 0 } ?: (r.start + r.seconds * 1000)
+                val from = place(r.start, r.from, Color.parseColor("#22C55E"))
+                val to = place(end, r.to, Color.parseColor("#EF4444"))
+                if (r.from.isEmpty() || r.to.isEmpty()) missing.add(Triple(r, from, to))
+            }
+            list.addView(box, spaced(8))
+            if (i < 8) {
+                box.alpha = 0f
+                box.translationY = dp(20).toFloat()
+                box.animate().alpha(1f).translationY(0f).setStartDelay(i * 60L).setDuration(300).start()
+            }
+        }
+        show(ScrollView(this).apply { addView(list) })
+        if (missing.isNotEmpty()) Thread {
+            for ((r, fromView, toView) in missing.take(20)) {
+                val from = address(r.points.first())
+                val to = address(r.points.last())
+                handler.post {
+                    fromView.text = from
+                    toView.text = to
+                    // Başarılı adresler saklanır; kayıt bu arada silindiyse geri yazılmaz
+                    val fresh = Store.all(this).firstOrNull { it.start == r.start }
+                    if (fresh != null && from != "adres alınamadı" && to != "adres alınamadı") {
+                        fresh.from = from
+                        fresh.to = to
+                        Store.save(this, fresh)
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun rideMenu(anchor: View, r: Ride) {
+        val menu = PopupMenu(this, anchor)
+        listOf("İsim ver", if (r.favorite) "Favoriden çıkar" else "Favoriye ekle", "Paylaş", "GPX kaydet", "Sil")
+            .forEachIndexed { i, label -> menu.menu.add(0, i, i, label) }
+        menu.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                0 -> ask("Sürüş adı", r.name, InputType.TYPE_CLASS_TEXT) { r.name = it; Store.save(this, r); showHistory() }
+                1 -> { r.favorite = !r.favorite; Store.save(this, r); showHistory() }
+                2 -> shareRide(r, if (r.from.isEmpty()) "" else "Başlangıç: ${r.from}\nBitiş: ${r.to}")
+                3 -> export(r)
+                4 -> AlertDialog.Builder(this).setMessage("Bu kayıt silinsin mi?")
+                    .setPositiveButton("Sil") { _, _ -> Store.delete(this, r); showHistory() }
+                    .setNegativeButton("Vazgeç", null).show()
+            }
+            true
+        }
+        menu.show()
+    }
+
+    private fun deleteAll() {
+        val rides = Store.all(this).filter { it.start != TrackingService.ride?.start }
+        if (rides.isEmpty()) return
+        AlertDialog.Builder(this).setTitle("${rides.size} kaydın TÜMÜ silinsin mi?")
+            .setMessage("Geri alınamaz. Önce ARAÇLAR > Yedekle ile yedek almanız önerilir.")
+            .setPositiveButton("Hepsini sil") { _, _ -> rides.forEach { Store.delete(this, it) }; showHistory() }
+            .setNegativeButton("Vazgeç", null).show()
+    }
+
+    private fun historyTools() {
+        val names = arrayOf(
+            "Yapay zekâ asistanı", "İstatistik ve rekorlar", "Yol kalitesi haritası", "Haftalık hedef",
+            "Yedekle", "Geri yükle", "GPX içe aktar", "Tablo olarak kaydet (CSV)"
+        )
+        fun open(code: Int) = startActivityForResult(
+            Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), code
+        )
+        fun create(code: Int, type: String, name: String) = startActivityForResult(
+            Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type).putExtra(Intent.EXTRA_TITLE, name), code
+        )
+        AlertDialog.Builder(this).setItems(names) { _, i ->
+            when (i) {
+                0 -> showAssistant()
+                1 -> showStats()
+                2 -> showRoads()
+                3 -> {
+                    val ui = getSharedPreferences("ui", MODE_PRIVATE)
+                    ask("Haftalık hedef (km, 0 = kapalı)", ui.getInt("goal", 0).toString(), InputType.TYPE_CLASS_NUMBER) {
                         ui.edit().putInt("goal", it.toIntOrNull() ?: 0).apply()
                         showHistory()
                     }
                 }
-            })
-            if (goal > 0) {
-                val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-                bar.max = 1000
-                list.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
-                ObjectAnimator.ofInt(bar, "progress", 0, (done / goal * 1000).toInt().coerceAtMost(1000))
-                    .setDuration(900).start()
+                4 -> create(4, "application/json", "ridetrack-yedek-" + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) + ".json")
+                5 -> open(5)
+                6 -> open(7)
+                7 -> create(6, "text/csv", "ridetrack-suruslar.csv")
+            }
+        }.show()
+    }
+
+    private fun showSettings() {
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        val page = column()
+        page.addView(text("Ayarlar", 24f).apply { gravity = Gravity.START })
+        fun section(title: String) = page.addView(text(title, 12f, "#8A8F99").apply { gravity = Gravity.START }, spaced(18))
+        fun item(label: String, value: String, action: () -> Unit) {
+            val view = button(if (value.isEmpty()) label else "$label\n$value", "#15171C", action)
+            view.gravity = Gravity.START
+            view.letterSpacing = 0f
+            page.addView(view, spaced(4))
+        }
+        fun toggle(label: String, key: String, initial: Boolean, after: () -> Unit = {}) {
+            val box = CheckBox(this).apply {
+                text = label
+                textSize = 15f
+                isChecked = ui.getBoolean(key, initial)
+                setTextColor(Theme.color("#FFFFFF"))
+                buttonTintList = ColorStateList.valueOf(Theme.color("#3E8BFF"))
+                background = card("#15171C")
+                setPadding(dp(12), dp(14), dp(12), dp(14))
+                setOnCheckedChangeListener { _, on -> ui.edit().putBoolean(key, on).apply(); after() }
+            }
+            page.addView(box, spaced(4))
+        }
+        fun refreshTheme() {
+            ui.edit().putBoolean("openSettings", true).apply()
+            recreate()
+        }
+
+        section("ARAÇ")
+        item("Aracım ve menzil", Vehicle.load(this)?.name ?: "seçilmedi") { showVehicle() }
+        section("GÖRÜNÜM (104 tema)")
+        item("Tema", Theme.name) { showThemes() }
+        toggle("Üstte saati göster", "clock", true) { refreshTheme() }
+        item("Hız göstergesi aralığı", "0 – ${ui.getInt("range", 60)} km/sa") {
+            val values = intArrayOf(30, 60, 120, 180, 240)
+            AlertDialog.Builder(this).setItems(values.map { "0 – $it" }.toTypedArray()) { _, i ->
+                ui.edit().putInt("range", values[i]).apply()
+                showSettings()
+            }.show()
+        }
+        section("SÜRÜŞ")
+        toggle("Otomatik duraklatma (dururken süre saymaz)", "autoPause", false)
+        toggle("Sesli bilgi (sonraki sürüşte)", "voice", false)
+        section("UYARI")
+        item("Hız limiti", ui.getInt("limit", 0).let { if (it == 0) "kapalı" else "$it km/sa" }) {
+            ask("Hız limiti (km/sa, 0 = kapalı)", ui.getInt("limit", 0).toString(), InputType.TYPE_CLASS_NUMBER) {
+                ui.edit().putInt("limit", it.toIntOrNull() ?: 0).apply()
+                showSettings()
             }
         }
-        if (rides.isEmpty()) list.addView(text("Henüz kayıt yok", 16f, "#8A8F99"))
-        rides.sortedByDescending { it.favorite }.forEachIndexed { i, r ->
-            val item = button("${titleOf(r)}\n${number(r.meters / 1000, 2)} km  •  ${duration(r.seconds)}", "#15171C") { showDetail(r) }
-            list.addView(item, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
-            item.alpha = 0f
-            item.animate().alpha(1f).setStartDelay(minOf(i, 8) * 60L).setDuration(300).start()
+        toggle("Titreşim", "vibrate", true)
+        toggle("Hız aşıldıkça uyarmaya devam et", "repeat", true)
+        item("Park alarmı kur", "") { parkAlarm() }
+        section("HUD")
+        toggle("Saat", "hudClock", true)
+        toggle("Mesafe", "hudDistance", true)
+        toggle("Pil", "hudBattery", true)
+        show(ScrollView(this).apply { addView(page) })
+    }
+
+    private fun showThemes() {
+        val page = column()
+        page.addView(text("Tema: ${Theme.name}", 16f))
+        val prefs = getSharedPreferences("theme", MODE_PRIVATE)
+        Theme.bases.forEachIndexed { b, base ->
+            page.addView(text(base.name, 13f, "#8A8F99").apply { gravity = Gravity.START }, spaced(14))
+            val strip = row()
+            Theme.accents.forEachIndexed { a, accent ->
+                val chosen = prefs.getInt("base", 0) == b && prefs.getInt("accent", 0) == a
+                val swatch = TextView(this).apply {
+                    text = if (chosen) "✓" else ""
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.parseColor(accent.second))
+                        setStroke(dp(8), Color.parseColor(base.bg))
+                    }
+                    contentDescription = "${base.name} ${accent.first}"
+                    setOnClickListener {
+                        Theme.save(this@MainActivity, b, a)
+                        getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("openSettings", true).apply()
+                        recreate()
+                    }
+                }
+                strip.addView(swatch, LinearLayout.LayoutParams(dp(52), dp(52)))
+            }
+            page.addView(HorizontalScrollView(this).apply { addView(strip) })
         }
-        val tools = row()
-        tools.addView(button("YEDEKLE", "#15171C") {
-            val name = "ridetrack-yedek-" + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) + ".json"
-            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("application/json")
-                .putExtra(Intent.EXTRA_TITLE, name)
-            startActivityForResult(intent, 4)
-        }, cell())
-        tools.addView(button("GERİ YÜKLE", "#15171C") {
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-            startActivityForResult(intent, 5)
-        }, cell())
-        list.addView(tools)
-        list.addView(button("İSTATİSTİK VE REKORLAR", "#15171C") { showStats() })
-        list.addView(button("GPX İÇE AKTAR", "#15171C") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 7)
-        })
-        list.addView(button("TABLO OLARAK KAYDET (CSV)", "#15171C") {
-            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("text/csv")
-                .putExtra(Intent.EXTRA_TITLE, "ridetrack-suruslar.csv")
-            startActivityForResult(intent, 6)
-        })
-        list.addView(button("YOL KALİTESİ HARİTASI", "#15171C") { showRoads() })
-        show(ScrollView(this).apply { addView(list) })
+        show(ScrollView(this).apply { addView(page) })
     }
 
     private fun showDetail(r: Ride) {

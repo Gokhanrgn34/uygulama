@@ -24,6 +24,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import java.util.Locale
@@ -57,6 +59,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
     private var tickAt = 0L
     private var savedAt = 0L
     private var warnedAt = 0L
+    private var overLimit = false
     private var tone: ToneGenerator? = null
     private var voice: TextToSpeech? = null
     private var spokenKm = 0
@@ -69,7 +72,8 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             val r = ride ?: return
             // Sayaç gecikmeleri birikmesin diye gerçek geçen süre toplanır
             val now = SystemClock.elapsedRealtime()
-            if (!paused) {
+            val auto = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("autoPause", false)
+            if (!paused && !(auto && now - movedAt > 8000)) {
                 activeMillis += now - tickAt
                 r.seconds = activeMillis / 1000
                 if (r.seconds - savedAt >= 15) { Store.save(this@TrackingService, r); savedAt = r.seconds }
@@ -211,8 +215,17 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
     private fun warnIfFast() {
         val limit = getSharedPreferences("ui", MODE_PRIVATE).getInt("limit", 0)
         val now = SystemClock.elapsedRealtime()
-        if (limit <= 0 || speedKmh <= limit || now - warnedAt < 10_000) return
+        if (limit <= 0 || speedKmh <= limit) { overLimit = false; return }
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        if (overLimit && !ui.getBoolean("repeat", true)) return
+        if (now - warnedAt < 10_000) return
+        overLimit = true
         warnedAt = now
+        if (ui.getBoolean("vibrate", true)) {
+            @Suppress("DEPRECATION")
+            (getSystemService(VIBRATOR_SERVICE) as Vibrator)
+                .vibrate(VibrationEffect.createOneShot(600, VibrationEffect.DEFAULT_AMPLITUDE))
+        }
         if (tone == null) tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 100) }.getOrNull()
         tone?.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 600)
         Toast.makeText(this, "Hız sınırı aşıldı: $limit km/sa", Toast.LENGTH_SHORT).show()

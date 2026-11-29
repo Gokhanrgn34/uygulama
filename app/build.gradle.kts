@@ -9,8 +9,8 @@ android {
         applicationId = "com.ridetrackpro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "1.8"
+        versionCode = 20
+        versionName = "2.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
