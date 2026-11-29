@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 
 class TrackingService : Service(), LocationListener {
     companion object {
@@ -26,6 +27,8 @@ class TrackingService : Service(), LocationListener {
         var ride: Ride? = null
         var paused = false
         var speedKmh = 0.0
+        var accuracy: Float? = null
+        var fixAt = 0L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -85,12 +88,14 @@ class TrackingService : Service(), LocationListener {
 
     override fun onLocationChanged(location: Location) {
         val r = ride ?: return
+        accuracy = location.accuracy
+        fixAt = SystemClock.elapsedRealtime()
         if (paused || location.accuracy > 30f) return
         speedKmh = if (location.hasSpeed() && location.speed > 0.7f) location.speed * 3.6 else 0.0
         val previous = last
         if (previous == null) {
             last = location
-            r.points.add(Point(location.latitude, location.longitude))
+            r.points.add(point(location))
             return
         }
         val d = previous.distanceTo(location)
@@ -99,9 +104,12 @@ class TrackingService : Service(), LocationListener {
         if (d < 4f || dt <= 0 || d / dt > 40) return
         r.meters += d
         r.maxKmh = maxOf(r.maxKmh, speedKmh)
-        r.points.add(Point(location.latitude, location.longitude))
+        r.points.add(point(location))
         last = location
     }
+
+    private fun point(l: Location) =
+        Point(l.latitude, l.longitude, l.time, speedKmh, if (l.hasAltitude()) l.altitude else null)
 
     // Android 8-10 bu çağrıları bekler
     override fun onProviderEnabled(provider: String) {}
@@ -122,6 +130,7 @@ class TrackingService : Service(), LocationListener {
         ride?.let { Store.save(this, it) }
         ride = null
         speedKmh = 0.0
+        accuracy = null
         super.onDestroy()
     }
 }

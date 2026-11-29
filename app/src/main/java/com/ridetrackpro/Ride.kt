@@ -4,8 +4,15 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
-data class Point(val lat: Double, val lon: Double)
+data class Point(
+    val lat: Double, val lon: Double,
+    val time: Long = 0, val kmh: Double = 0.0, val alt: Double? = null
+)
 
 class Ride(val start: Long) {
     var seconds = 0L
@@ -16,7 +23,7 @@ class Ride(val start: Long) {
 
     fun toJson(): JSONObject = JSONObject()
         .put("start", start).put("seconds", seconds).put("meters", meters).put("max", maxKmh)
-        .put("points", JSONArray(points.map { JSONArray().put(it.lat).put(it.lon) }))
+        .put("points", JSONArray(points.map { JSONArray().put(it.lat).put(it.lon).put(it.time).put(it.kmh).put(it.alt ?: JSONObject.NULL) }))
 
     companion object {
         fun fromJson(o: JSONObject) = Ride(o.getLong("start")).apply {
@@ -26,10 +33,25 @@ class Ride(val start: Long) {
             val a = o.getJSONArray("points")
             for (i in 0 until a.length()) {
                 val p = a.getJSONArray(i)
-                points.add(Point(p.getDouble(0), p.getDouble(1)))
+                points.add(Point(
+                    p.getDouble(0), p.getDouble(1), p.optLong(2), p.optDouble(3, 0.0),
+                    if (p.isNull(4)) null else p.getDouble(4)
+                ))
             }
         }
     }
+}
+
+fun Ride.toGpx(): String {
+    val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+    val body = points.joinToString("\n") { p ->
+        val ele = p.alt?.let { "<ele>$it</ele>" } ?: ""
+        val time = if (p.time > 0) "<time>${iso.format(Date(p.time))}</time>" else ""
+        "<trkpt lat=\"${p.lat}\" lon=\"${p.lon}\">$ele$time</trkpt>"
+    }
+    return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
+        "<gpx version=\"1.1\" creator=\"RideTrack Pro\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n" +
+        "<trk><trkseg>\n$body\n</trkseg></trk>\n</gpx>\n"
 }
 
 /** Her telefon kendi kayıtlarını yalnızca kendi içinde tutar. */

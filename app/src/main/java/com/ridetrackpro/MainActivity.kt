@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -19,12 +20,14 @@ import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import org.osmdroid.config.Configuration
 import org.osmdroid.tileprovider.tilesource.TileSourceFactory
 import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polyline
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -38,6 +41,9 @@ class MainActivity : Activity() {
     private var startButton: TextView? = null
     private var stopButton: TextView? = null
     private var map: MapView? = null
+    private var signal: TextView? = null
+    private var replay: Runnable? = null
+    private var exportStart = 0L
     private val refresh = object : Runnable {
         override fun run() { update(); handler.postDelayed(this, 1000) }
     }
@@ -47,6 +53,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Configuration.getInstance().userAgentValue = packageName
+        exportStart = savedInstanceState?.getLong("export") ?: 0L
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true }
         content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
@@ -59,7 +66,7 @@ class MainActivity : Activity() {
     }
 
     override fun onResume() { super.onResume(); map?.onResume(); handler.post(refresh) }
-    override fun onPause() { handler.removeCallbacks(refresh); map?.onPause(); super.onPause() }
+    override fun onPause() { stopReplay(); handler.removeCallbacks(refresh); map?.onPause(); super.onPause() }
 
     private fun column() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
@@ -89,8 +96,10 @@ class MainActivity : Activity() {
     }
 
     private fun show(view: View) {
+        stopReplay()
         map?.onPause()
         map = null
+        signal = null
         gauge = null
         content.removeAllViews()
         view.alpha = 0f
@@ -102,6 +111,8 @@ class MainActivity : Activity() {
     private fun showRide() {
         val page = column()
         page.addView(text("RIDETRACK PRO", 14f, "#8A8F99").apply { letterSpacing = 0.3f })
+        val quality = text("", 12f, "#8A8F99")
+        page.addView(quality)
         val g = GaugeView(this)
         page.addView(g, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         val line = row()
@@ -126,6 +137,7 @@ class MainActivity : Activity() {
         page.addView(actions)
         show(page)
         gauge = g
+        signal = quality
         stats = values
         startButton = start
         stopButton = stop
@@ -138,7 +150,7 @@ class MainActivity : Activity() {
     private fun update() {
         val g = gauge ?: return
         val r = TrackingService.ride
-        g.setSpeed(TrackingService.speedKmh.toFloat())
+        if (SystemClock.elapsedRealtime() - TrackingService.fixAt <= 5000) g.setSpeed(TrackingService.speedKmh.toFloat())
         stats[0].text = number((r?.meters ?: 0.0) / 1000, 2)
         stats[1].text = duration(r?.seconds ?: 0)
         stats[2].text = number(r?.avgKmh ?: 0.0, 1)
@@ -149,6 +161,16 @@ class MainActivity : Activity() {
             else -> "DURAKLAT"
         }
         stopButton?.visibility = if (r == null) View.GONE else View.VISIBLE
+        val acc = TrackingService.accuracy
+        val stale = SystemClock.elapsedRealtime() - TrackingService.fixAt > 5000
+        signal?.text = when {
+            r == null -> "Hazır"
+            acc == null || stale -> "● GPS sinyali bekleniyor"
+            acc <= 10f -> "● GPS güçlü (±${acc.toInt()} m)"
+            acc <= 30f -> "● GPS orta (±${acc.toInt()} m)"
+            else -> "● GPS zayıf, mesafe sayılmıyor (±${acc.toInt()} m)"
+        }
+        if (stale) g.setSpeed(0f)
     }
 
     private fun send(action: String) {
@@ -182,6 +204,103 @@ class MainActivity : Activity() {
 
     private fun dateOf(r: Ride) = SimpleDateFormat("d MMMM yyyy, HH:mm", Locale("tr", "TR")).format(Date(r.start))
 
+    private fun stopReplay() {
+        replay?.let { handler.removeCallbacks(it) }
+        replay = null
+    }
+
+    private fun addReplay(page: LinearLayout, m: MapView, r: Ride) {
+        val marker = Marker(m)
+        marker.setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+        marker.icon = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.WHITE)
+            setStroke(dp(4), Color.parseColor("#3E8BFF"))
+            setSize(dp(18), dp(18))
+        }
+        marker.setInfoWindow(null)
+        m.overlays.add(marker)
+        val info = text("", 13f, "#8A8F99")
+        val bar = SeekBar(this).apply { max = r.points.size - 1 }
+        val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
+        var rate = 5
+
+        fun moveTo(i: Int) {
+            val p = r.points[i]
+            marker.position = GeoPoint(p.lat, p.lon)
+            val time = if (p.time > 0) clock.format(Date(p.time)) + "  •  " else ""
+            val alt = p.alt?.let { "  •  rakım ${it.toInt()} m" } ?: ""
+            info.text = "$time${number(p.kmh, 1)} km/sa$alt"
+            m.invalidate()
+        }
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar, i: Int, fromUser: Boolean) {
+                moveTo(i)
+                m.controller.animateTo(marker.position)
+            }
+            override fun onStartTrackingTouch(s: SeekBar) {}
+            override fun onStopTrackingTouch(s: SeekBar) {}
+        })
+
+        val controls = row()
+        lateinit var play: TextView
+        play = button("OYNAT", "#2F6FE0") {
+            if (replay != null) {
+                stopReplay()
+                play.text = "OYNAT"
+            } else {
+                if (bar.progress >= bar.max) bar.progress = 0
+                val step = object : Runnable {
+                    override fun run() {
+                        bar.progress = minOf(bar.progress + 1, bar.max)
+                        if (bar.progress < bar.max) handler.postDelayed(this, 1000L / rate)
+                        else { replay = null; play.text = "OYNAT" }
+                    }
+                }
+                replay = step
+                play.text = "DURAKLAT"
+                handler.post(step)
+            }
+        }
+        lateinit var speed: TextView
+        speed = button("HIZ ${rate}x", "#15171C") {
+            rate = when (rate) { 5 -> 20; 20 -> 60; else -> 5 }
+            speed.text = "HIZ ${rate}x"
+        }
+        controls.addView(play, cell())
+        controls.addView(speed, cell())
+        page.addView(info)
+        page.addView(bar)
+        page.addView(controls)
+        moveTo(0)
+    }
+
+    private fun export(r: Ride) {
+        exportStart = r.start
+        val name = "surus-" + SimpleDateFormat("yyyy-MM-dd-HHmm", Locale.US).format(Date(r.start)) + ".gpx"
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/octet-stream")
+            .putExtra(Intent.EXTRA_TITLE, name)
+        startActivityForResult(intent, 2)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data ?: return
+        if (requestCode != 2 || resultCode != RESULT_OK) return
+        val ride = Store.all(this).firstOrNull { it.start == exportStart } ?: return
+        val ok = runCatching {
+            contentResolver.openOutputStream(uri)!!.use { it.write(ride.toGpx().toByteArray()) }
+        }.isSuccess
+        Toast.makeText(this, if (ok) "GPX kaydedildi" else "Kaydedilemedi", Toast.LENGTH_LONG).show()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putLong("export", exportStart)
+    }
+
     private fun showHistory() {
         val list = column()
         val rides = Store.all(this).filter { it.start != TrackingService.ride?.start }
@@ -214,11 +333,15 @@ class MainActivity : Activity() {
         }
         page.addView(m, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         page.addView(text("© OpenStreetMap katkıda bulunanlar", 10f, "#8A8F99"))
-        page.addView(button("KAYDI SİL", "#B3303A") {
+        if (r.points.size > 1) addReplay(page, m, r)
+        val actions = row()
+        actions.addView(button("GPX KAYDET", "#15171C") { export(r) }, cell())
+        actions.addView(button("KAYDI SİL", "#B3303A") {
             AlertDialog.Builder(this).setMessage("Bu kayıt silinsin mi?")
                 .setPositiveButton("Sil") { _, _ -> Store.delete(this, r); showHistory() }
                 .setNegativeButton("Vazgeç", null).show()
-        })
+        }, cell())
+        page.addView(actions)
         show(page)
         map = m
         m.onResume()
