@@ -1,0 +1,225 @@
+package com.ridetrackpro
+
+import android.Manifest
+import android.content.ContentValues
+import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.RectF
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.provider.MediaStore
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.camera.core.CameraEffect
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.effects.OverlayEffect
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.min
+
+/** Kamera görüntüsünün sol üst köşesine sürüş bilgilerini yazarak video kaydeder. */
+class VideoActivity : ComponentActivity() {
+    private class Info(val speed: String, val distance: String, val small: List<String>)
+
+    @Volatile private var info = Info("0 km/sa", "0.00 km", emptyList())
+    private val handler = Handler(Looper.getMainLooper())
+    private val drawThread = HandlerThread("overlay")
+    private var effect: OverlayEffect? = null
+    private var capture: VideoCapture<Recorder>? = null
+    private var recording: Recording? = null
+    private lateinit var preview: PreviewView
+    private lateinit var button: Button
+
+    private val refresh = object : Runnable {
+        override fun run() {
+            info = snapshot()
+            handler.postDelayed(this, 500)
+        }
+    }
+
+    private fun snapshot(): Info {
+        val clock = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US).format(Date())
+        val r = TrackingService.ride ?: return Info("-- km/sa", "Sürüş kaydı kapalı", listOf(clock))
+        fun n(v: Double, d: Int = 1) = String.format(Locale.US, "%.${d}f", v)
+        val s = r.seconds
+        val small = mutableListOf(
+            "Süre " + String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60),
+            "Ort ${n(r.avgKmh)}  •  Maks ${n(r.maxKmh)} km/sa"
+        )
+        TrackingService.altitude?.let { small.add("Rakım ${n(it, 0)} m  •  Tırmanış ${n(r.ascent, 0)} m") }
+        TrackingService.slope?.let { small.add("Eğim %${n(it)}") }
+        small.add(clock)
+        val fresh = android.os.SystemClock.elapsedRealtime() - TrackingService.fixAt <= 5000
+        val speed = if (fresh) n(TrackingService.speedKmh, 0) else "--"
+        return Info("$speed km/sa", "${n(r.meters / 1000, 2)} km", small)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        drawThread.start()
+        val root = FrameLayout(this)
+        preview = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }
+        root.addView(preview)
+        button = Button(this).apply {
+            text = "KAYDI BAŞLAT"
+            isEnabled = false
+            setOnClickListener { toggle() }
+        }
+        val bottom = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        bottom.bottomMargin = (48 * resources.displayMetrics.density).toInt()
+        root.addView(button, bottom)
+        setContentView(root)
+
+        val wanted = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT <= 28) wanted.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        val missing = wanted.filter { !granted(it) }
+        if (missing.isEmpty()) startCamera() else requestPermissions(missing.toTypedArray(), 1)
+    }
+
+    private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+    @Deprecated("Basit izin akışı")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val storageOk = Build.VERSION.SDK_INT > 28 || granted(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        if (granted(Manifest.permission.CAMERA) && storageOk) startCamera()
+        else { toast("Video için kamera izni gerekli"); finish() }
+    }
+
+    private fun toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+
+    private fun startCamera() {
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            try {
+                val provider = future.get()
+                val view = Preview.Builder().build()
+                view.setSurfaceProvider(preview.surfaceProvider)
+                val recorder = Recorder.Builder()
+                    .setQualitySelector(QualitySelector.from(Quality.HD, FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)))
+                    .build()
+                val video = VideoCapture.withOutput(recorder)
+                val overlay = OverlayEffect(
+                    CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE, 0, Handler(drawThread.looper)
+                ) { toast("Yazı katmanında hata") }
+                overlay.setOnDrawListener { frame ->
+                    val canvas = frame.overlayCanvas
+                    canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                    // Tampon yan duruyor olabilir: çizimi son videoda dik olacak şekilde döndür
+                    val crop = frame.cropRect
+                    val turned = frame.rotationDegrees % 180 != 0
+                    val width = (if (turned) crop.height() else crop.width()).toFloat()
+                    val height = (if (turned) crop.width() else crop.height()).toFloat()
+                    val matrix = Matrix()
+                    matrix.postTranslate(-width / 2, -height / 2)
+                    matrix.postRotate(-frame.rotationDegrees.toFloat())
+                    matrix.postTranslate(crop.exactCenterX(), crop.exactCenterY())
+                    canvas.setMatrix(matrix)
+                    drawInfo(canvas, min(width, height))
+                    true
+                }
+                val group = UseCaseGroup.Builder().addUseCase(view).addUseCase(video).addEffect(overlay).build()
+                provider.unbindAll()
+                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group)
+                effect = overlay
+                capture = video
+                button.isEnabled = true
+            } catch (e: Exception) {
+                toast("Kamera açılamadı: ${e.message}")
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun drawInfo(canvas: Canvas, base: Float) {
+        val now = info
+        val big = base * 0.075f
+        val little = base * 0.032f
+        val pad = base * 0.03f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.color = Color.parseColor("#88000000")
+        val boxHeight = pad * 2 + big * 2.3f + now.small.size * little * 1.35f
+        canvas.drawRoundRect(RectF(pad, pad, base * 0.62f, pad + boxHeight), pad, pad, paint)
+        paint.color = Color.WHITE
+        var y = pad * 1.5f + big
+        paint.textSize = big
+        canvas.drawText(now.speed, pad * 2, y, paint)
+        y += big * 1.1f
+        paint.color = Color.parseColor("#7FB2FF")
+        paint.textSize = if (now.small.size > 1) big else little * 1.4f
+        canvas.drawText(now.distance, pad * 2, y, paint)
+        paint.color = Color.WHITE
+        paint.textSize = little
+        y += little * 0.5f
+        for (line in now.small) {
+            y += little * 1.35f
+            canvas.drawText(line, pad * 2, y, paint)
+        }
+    }
+
+    private fun toggle() {
+        recording?.let { it.stop(); recording = null; return }
+        val video = capture ?: return
+        val values = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, "ridetrack-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()))
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= 29) put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/RideTrackPro")
+        }
+        val options = MediaStoreOutputOptions.Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+            .setContentValues(values).build()
+        try {
+            var pending = video.output.prepareRecording(this, options)
+            if (granted(Manifest.permission.RECORD_AUDIO)) pending = pending.withAudioEnabled()
+            recording = pending.start(ContextCompat.getMainExecutor(this)) { event ->
+                if (event is VideoRecordEvent.Finalize) {
+                    recording = null
+                    button.text = "KAYDI BAŞLAT"
+                    toast(if (event.hasError()) "Video kaydında hata (${event.error})" else "Video galeriye kaydedildi")
+                }
+            }
+            button.text = "KAYDI BİTİR"
+        } catch (e: SecurityException) {
+            toast("İzin eksik: ${e.message}")
+        }
+    }
+
+    override fun onResume() { super.onResume(); handler.post(refresh) }
+
+    override fun onPause() {
+        handler.removeCallbacks(refresh)
+        recording?.stop()
+        recording = null
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        effect?.close()
+        drawThread.quitSafely()
+        super.onDestroy()
+    }
+}

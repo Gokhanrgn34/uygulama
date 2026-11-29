@@ -80,6 +80,12 @@ class MainActivity : Activity(), SensorEventListener {
         tabs.addView(button("ARACIM", "#15171C") { showVehicle() }, cell())
         tabs.addView(button("KAYITLARIM", "#15171C") { showHistory() }, cell())
         root.addView(tabs)
+        val extra = row()
+        extra.addView(button("VİDEO", "#15171C") { startActivity(Intent(this, VideoActivity::class.java)) }
+            .apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
+        extra.addView(button("YAPAY ZEKÂ", "#15171C") { showAssistant() }
+            .apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
+        root.addView(extra)
         setContentView(root)
         showRide()
     }
@@ -507,6 +513,49 @@ class MainActivity : Activity(), SensorEventListener {
         show(page)
         map = m
         m.onResume()
+    }
+
+    private fun showAssistant() {
+        val store = getSharedPreferences("ai", MODE_PRIVATE)
+        val page = column()
+        page.addView(text("Sürüş asistanı", 18f))
+        page.addView(text(
+            "Google Gemini ücretsiz katmanı ve sizin anahtarınızla çalışır; 18 yaş ve üzeri içindir. " +
+                "Son 15 sürüşün tarih ve sayıları ile sorunuz Google'a gönderilir; ücretsiz katmanda ürün geliştirmede " +
+                "kullanılabilir ve insanlar tarafından incelenebilir. Konum gönderilmez. Kişisel bilgi yazmayın.",
+            11f, "#8A8F99"
+        ))
+        page.addView(button(if (store.contains("key")) "ANAHTARI DEĞİŞTİR" else "ANAHTAR EKLE (aistudio.google.com/apikey)", "#15171C") {
+            ask("Gemini API anahtarı", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD) {
+                if (it.isEmpty()) store.edit().remove("key").apply() else store.edit().putString("key", it).apply()
+                showAssistant()
+            }
+        })
+        val question = EditText(this).apply {
+            hint = "Örn: Geçen haftaya göre nasılım?"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.GRAY)
+        }
+        page.addView(question, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        val answer = text("", 15f).apply { gravity = Gravity.START; setTextIsSelectable(true) }
+        var busy = false
+        page.addView(button("SOR", "#2F6FE0") {
+            val key = store.getString("key", null)
+            val q = question.text.toString().trim()
+            if (key == null) {
+                answer.text = "Önce anahtar ekleyin."
+            } else if (q.isNotEmpty() && !busy) {
+                busy = true
+                answer.text = "Düşünüyor…"
+                val data = Assistant.summary(Store.all(this))
+                Thread {
+                    val reply = Assistant.ask(key, q, data)
+                    handler.post { answer.text = reply; busy = false }
+                }.start()
+            }
+        })
+        page.addView(answer)
+        show(ScrollView(this).apply { addView(page) })
     }
 
     private fun showVehicle() {
