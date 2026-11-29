@@ -227,7 +227,11 @@ class MainActivity : Activity(), SensorEventListener {
         page.addView(sky)
         val actions = row()
         val start = button("BAŞLAT", "#2F6FE0") { onStartPressed() }
-        val stop = button("BİTİR", "#B3303A") { send(TrackingService.STOP) }
+        val stop = button("BİTİR", "#B3303A") {
+            AlertDialog.Builder(this).setMessage("Sürüş bitirilip kaydedilsin mi?")
+                .setPositiveButton("Bitir") { _, _ -> send(TrackingService.STOP) }
+                .setNegativeButton("Devam et", null).show()
+        }
         actions.addView(start, cell())
         actions.addView(stop, cell())
         val sos = button("SOS", "#E0202E") { startSos() }

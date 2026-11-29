@@ -22,6 +22,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.widget.Toast
 import kotlin.math.sqrt
 
 class TrackingService : Service(), LocationListener, SensorEventListener {
@@ -47,13 +48,20 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
     private var barometer = false
     private var joltAt = 0L
     private var wake: PowerManager.WakeLock? = null
+    private var activeMillis = 0L
+    private var tickAt = 0L
+    private var savedAt = 0L
     private val tick = object : Runnable {
         override fun run() {
             val r = ride ?: return
+            // Sayaç gecikmeleri birikmesin diye gerçek geçen süre toplanır
+            val now = SystemClock.elapsedRealtime()
             if (!paused) {
-                r.seconds++
-                if (r.seconds % 15 == 0L) Store.save(this@TrackingService, r)
+                activeMillis += now - tickAt
+                r.seconds = activeMillis / 1000
+                if (r.seconds - savedAt >= 15) { Store.save(this@TrackingService, r); savedAt = r.seconds }
             }
+            tickAt = now
             handler.postDelayed(this, 1000)
         }
     }
@@ -96,6 +104,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             val lm = getSystemService(LocationManager::class.java)
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this, Looper.getMainLooper())
         } catch (e: Exception) {
+            Toast.makeText(this, "Kayıt başlatılamadı: ${e.javaClass.simpleName}: ${e.message}", Toast.LENGTH_LONG).show()
             stopSelf()
             return
         }
@@ -110,6 +119,9 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         paused = false
         wake = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ridetrack:kayit").apply { acquire() }
+        activeMillis = 0
+        savedAt = 0
+        tickAt = SystemClock.elapsedRealtime()
         handler.postDelayed(tick, 1000)
     }
 
