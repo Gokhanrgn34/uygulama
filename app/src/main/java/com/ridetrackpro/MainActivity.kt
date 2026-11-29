@@ -633,7 +633,21 @@ class MainActivity : Activity(), SensorEventListener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data ?: return
-        if (requestCode != 2 || resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK) return
+        if (requestCode == 4) {
+            val ok = runCatching {
+                contentResolver.openOutputStream(uri, "wt")!!.use { it.write(Store.backup(this).toByteArray()) }
+            }.isSuccess
+            Toast.makeText(this, if (ok) "Yedek kaydedildi" else "Yedeklenemedi", Toast.LENGTH_LONG).show()
+        }
+        if (requestCode == 5) {
+            val added = runCatching {
+                Store.restore(this, contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() })
+            }.getOrNull()
+            Toast.makeText(this, added?.let { "$it sürüş geri yüklendi" } ?: "Bu dosya geçerli bir yedek değil", Toast.LENGTH_LONG).show()
+            showHistory()
+        }
+        if (requestCode != 2) return
         val ride = Store.all(this).firstOrNull { it.start == exportStart } ?: return
         val ok = runCatching {
             contentResolver.openOutputStream(uri)!!.use { it.write(ride.toGpx().toByteArray()) }
@@ -674,6 +688,20 @@ class MainActivity : Activity(), SensorEventListener {
             item.alpha = 0f
             item.animate().alpha(1f).setStartDelay(minOf(i, 8) * 60L).setDuration(300).start()
         }
+        val tools = row()
+        tools.addView(button("YEDEKLE", "#15171C") {
+            val name = "ridetrack-yedek-" + SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) + ".json"
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("application/json")
+                .putExtra(Intent.EXTRA_TITLE, name)
+            startActivityForResult(intent, 4)
+        }, cell())
+        tools.addView(button("GERİ YÜKLE", "#15171C") {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+            startActivityForResult(intent, 5)
+        }, cell())
+        list.addView(tools)
         show(ScrollView(this).apply { addView(list) })
     }
 

@@ -83,5 +83,21 @@ object Store {
         .mapNotNull { runCatching { Ride.fromJson(JSONObject(it.readText())) }.getOrNull() }
         .sortedByDescending { it.start }
 
+    /** Tüm sürüşleri tek bir yedek metnine çevirir. */
+    fun backup(c: Context): String =
+        JSONObject().put("app", "ridetrackpro").put("rides", JSONArray(all(c).map { it.toJson() })).toString()
+
+    /** Yedekteki sürüşleri ekler; var olanların üzerine yazmaz. Eklenen sayıyı döndürür. */
+    fun restore(c: Context, text: String): Int {
+        val o = JSONObject(text)
+        require(o.getString("app") == "ridetrackpro")
+        val items = o.getJSONArray("rides")
+        val rides = (0 until items.length()).map { Ride.fromJson(items.getJSONObject(it)) }
+        val have = all(c).map { it.start }.toSet()
+        val fresh = rides.filter { it.start !in have }
+        fresh.forEach { save(c, it) }
+        return fresh.size
+    }
+
     fun delete(c: Context, r: Ride) { File(dir(c), "${r.start}.json").delete() }
 }
