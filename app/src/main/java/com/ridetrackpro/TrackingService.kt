@@ -99,7 +99,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             stopSelf()
             return
         }
-        ride = Ride(System.currentTimeMillis())
+        ride = Ride(System.currentTimeMillis()).also { it.vehicle = Vehicle.load(this)?.name ?: "" }
         val sensors = getSystemService(SensorManager::class.java)
         sensors.getDefaultSensor(Sensor.TYPE_PRESSURE)?.let {
             barometer = sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)

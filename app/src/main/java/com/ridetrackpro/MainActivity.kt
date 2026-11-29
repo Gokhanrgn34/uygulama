@@ -17,10 +17,12 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -66,6 +68,7 @@ class MainActivity : Activity(), SensorEventListener {
         root.addView(content, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
         val tabs = row()
         tabs.addView(button("SÜRÜŞ", "#15171C") { showRide() }, cell())
+        tabs.addView(button("ARACIM", "#15171C") { showVehicle() }, cell())
         tabs.addView(button("KAYITLARIM", "#15171C") { showHistory() }, cell())
         root.addView(tabs)
         setContentView(root)
@@ -284,6 +287,72 @@ class MainActivity : Activity(), SensorEventListener {
 
     private fun dateOf(r: Ride) = SimpleDateFormat("d MMMM yyyy, HH:mm", Locale("tr", "TR")).format(Date(r.start))
 
+    private fun showVehicle() {
+        val saved = Vehicle.load(this)
+        val page = column()
+
+        fun field(label: String, value: String, numeric: Boolean): EditText {
+            page.addView(text(label, 11f, "#8A8F99").apply { gravity = Gravity.START })
+            val input = EditText(this).apply {
+                setText(value)
+                setTextColor(Color.WHITE)
+                inputType = if (numeric) InputType.TYPE_CLASS_NUMBER else InputType.TYPE_CLASS_TEXT
+                setSingleLine()
+            }
+            page.addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            return input
+        }
+
+        val estimate = text("", 20f)
+        estimate.background = card("#15171C")
+        estimate.setPadding(dp(12), dp(18), dp(12), dp(18))
+        page.addView(estimate, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+
+        fun showEstimate(v: Vehicle?) {
+            estimate.text = if (v == null) "Aracınızı seçin veya bilgileri yazın" else {
+                val (low, high) = v.estimate()
+                "Tahmini menzil: $low – $high km\n%${v.percent} batarya ile"
+            }
+        }
+
+        val pick = button("HAZIR LİSTEDEN SEÇ", "#2F6FE0") {}
+        page.addView(pick, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+        val name = field("Marka ve model", saved?.name ?: "", false)
+        val wh = field("Batarya (Wh = volt x Ah)", saved?.wh?.toString() ?: "", true)
+        val km = field("Üreticinin belirttiği menzil (km)", saved?.km?.toString() ?: "", true)
+        val kg = field("Sürücü + yük ağırlığı (kg)", (saved?.kg ?: 75).toString(), true)
+        val percent = field("Şu anki batarya (%)", (saved?.percent ?: 100).toString(), true)
+
+        pick.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setItems(Vehicle.presets.map { it.name }.toTypedArray()) { _, i ->
+                    val v = Vehicle.presets[i]
+                    name.setText(v.name)
+                    wh.setText(v.wh.toString())
+                    km.setText(v.km.toString())
+                }.show()
+        }
+        page.addView(button("KAYDET", "#2F6FE0") {
+            val v = Vehicle(
+                name.text.toString().trim(),
+                wh.text.toString().toIntOrNull() ?: 0,
+                km.text.toString().toIntOrNull() ?: 0,
+                kg.text.toString().toIntOrNull() ?: 0,
+                percent.text.toString().toIntOrNull() ?: -1
+            )
+            if (v.name.isEmpty() || v.km !in 1..1000 || v.kg !in 20..300 || v.percent !in 0..100) {
+                Toast.makeText(this, "Ad, menzil, ağırlık ve batarya yüzdesini kontrol edin", Toast.LENGTH_LONG).show()
+            } else {
+                Vehicle.save(this, v)
+                showEstimate(v)
+                Toast.makeText(this, "Kaydedildi", Toast.LENGTH_SHORT).show()
+            }
+        })
+        page.addView(text("Menzil kaba bir tahmindir; bataryadan okunmaz. Hız, yokuş, hava ve batarya yaşı sonucu değiştirir.", 11f, "#8A8F99"))
+        showEstimate(saved)
+        show(ScrollView(this).apply { addView(page) })
+    }
+
     private fun stopReplay() {
         replay?.let { handler.removeCallbacks(it) }
         replay = null
@@ -399,6 +468,7 @@ class MainActivity : Activity(), SensorEventListener {
         page.addView(text(dateOf(r), 16f))
         page.addView(text("${number(r.meters / 1000, 2)} km  •  ${duration(r.seconds)}\nOrtalama ${number(r.avgKmh, 1)}  •  En yüksek ${number(r.maxKmh, 1)} km/sa", 14f, "#8A8F99"))
         page.addView(text("Tırmanış ${number(r.ascent, 0)} m  •  İniş ${number(r.descent, 0)} m  •  Sarsıntı ${r.jolts}", 13f, "#8A8F99"))
+        if (r.vehicle.isNotEmpty()) page.addView(text(r.vehicle, 12f, "#8A8F99"))
         if (r.weather.isNotEmpty()) page.addView(text(r.weather, 12f, "#8A8F99"))
         val m = MapView(this)
         m.setTileSource(TileSourceFactory.MAPNIK)
