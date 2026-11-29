@@ -724,6 +724,96 @@ class MainActivity : Activity(), SensorEventListener {
             }.show()
     }
 
+
+    /** Telefon araçta ve bu ekran açıkken hareket olursa alarm çalar. */
+    private fun parkAlarm() {
+        val sensors = getSystemService(SensorManager::class.java)
+        val sensor = sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+        if (sensor == null) {
+            Toast.makeText(this, "Bu telefonda hareket sensörü yok", Toast.LENGTH_LONG).show()
+            return
+        }
+        val tone = runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 100) }.getOrNull()
+        val armedAt = SystemClock.elapsedRealtime() + 10_000
+        var ringing = false
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Park alarmı")
+            .setMessage("10 saniye sonra devreye girer. Uygulama açık ve ekran açık kalmalı.")
+            .setNegativeButton("ALARMI KAPAT", null)
+            .setCancelable(false)
+            .create()
+        val ring = object : Runnable {
+            override fun run() {
+                tone?.startTone(ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK, 900)
+                handler.postDelayed(this, 1000)
+            }
+        }
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(e: SensorEvent) {
+                val force = abs(e.values[0]) + abs(e.values[1]) + abs(e.values[2])
+                if (!ringing && SystemClock.elapsedRealtime() > armedAt && force > 2.5f) {
+                    ringing = true
+                    dialog.setMessage("⚠ HAREKET ALGILANDI")
+                    handler.post(ring)
+                }
+            }
+            override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+        }
+        dialog.setOnDismissListener {
+            sensors.unregisterListener(listener)
+            handler.removeCallbacks(ring)
+            tone?.release()
+            parkDialog = null
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        parkDialog = dialog
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        sensors.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+        dialog.show()
+    }
+
+    private fun openMaps(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { Toast.makeText(this, "Harita açılamadı", Toast.LENGTH_LONG).show() }
+    }
+
+    /** Rotayı başlangıçtan bitişe her karede ara nokta hesaplayarak akıcı çizer. */
+    private fun animateRoute(m: MapView, drawn: Polyline, r: Ride) {
+        stopReplay()
+        val route = r.points.map { GeoPoint(it.lat, it.lon) }
+        val along = DoubleArray(route.size)
+        for (i in 1 until route.size) along[i] = along[i - 1] + route[i - 1].distanceToAsDouble(route[i])
+        val total = along.last()
+        if (total <= 0) return
+        val head = roughMarker(m, route.first(), "#FFFFFF", 16)
+        m.overlays.add(head)
+        routeAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = (total * 4).toLong().coerceIn(4000, 15000)
+            interpolator = AccelerateDecelerateInterpolator()
+            addUpdateListener {
+                val target = (it.animatedValue as Float) * total
+                var i = along.binarySearch(target)
+                if (i < 0) i = -i - 2
+                i = i.coerceIn(0, route.size - 2)
+                val span = along[i + 1] - along[i]
+                val f = if (span > 0) ((target - along[i]) / span).coerceIn(0.0, 1.0) else 0.0
+                val a = route[i]
+                val b = route[i + 1]
+                val tip = GeoPoint(a.latitude + (b.latitude - a.latitude) * f, a.longitude + (b.longitude - a.longitude) * f)
+                drawn.setPoints(route.subList(0, i + 1) + tip)
+                head.position = tip
+                m.invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    m.overlays.remove(head)
+                    m.invalidate()
+                }
+            })
+            start()
+        }
+    }
+
     private fun showVehicle() {
         val saved = Vehicle.load(this)
         val page = column()
