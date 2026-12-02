@@ -1268,6 +1268,13 @@ class MainActivity : Activity(), SensorEventListener {
         toggle("Titreşim", "vibrate", true)
         toggle("Hız aşıldıkça uyarmaya devam et", "repeat", true)
         item("Park alarmı kur", "") { parkAlarm() }
+        section("LEVHA VE IŞIK UYARILARI")
+        page.addView(text("Kamera ekranında nesne tanıma açıkken çalışır. Tanıma hatalı olabilir; trafik kurallarına kendiniz uyun.", 11f, "#8A8F99").apply { gravity = Gravity.START }, spaced(4))
+        toggle("Uyarıları aç (ana şalter)", "signWarn", true)
+        toggle("DUR tabelası görülünce uyar", "warnStop", true)
+        toggle("Kırmızı ışık görülünce uyar", "warnRed", true)
+        toggle("Hız tabelası: sınırı aşıyorsanız uyar", "warnLimit", true)
+        toggle("Uyarıyı sesli söyle (kapalıysa yalnızca bip)", "warnSpeak", true)
         section("HUD")
         toggle("Saat", "hudClock", true)
         toggle("Mesafe", "hudDistance", true)

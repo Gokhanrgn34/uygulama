@@ -18,7 +18,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.media.ToneGenerator
 import android.provider.MediaStore
+import android.speech.tts.TextToSpeech
 import android.util.Rational
 import android.view.Surface
 import android.view.Gravity
@@ -64,6 +66,38 @@ class VideoActivity : ComponentActivity() {
     @Volatile private var vision = true
     @Volatile private var signs = true
     @Volatile private var eventUntil = 0L
+    private val lastWarn = HashMap<String, Long>()
+    private var speech: TextToSpeech? = null
+    private var tone: ToneGenerator? = null
+
+    /** Aynı uyarı 15 saniyede bir verilir. */
+    private fun checkSigns(list: List<Found>) {
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        if (!ui.getBoolean("signWarn", true) || TrackingService.ride == null) return
+        if (ui.getBoolean("warnStop", true) && list.any { it.label == "DUR tabelası" }) warn("stop", "DUR tabelası")
+        if (ui.getBoolean("warnRed", true) && list.any { it.label.contains("kırmızı yanıyor") }) warn("red", "Kırmızı ışık")
+        if (ui.getBoolean("warnLimit", true)) {
+            val sign = list.mapNotNull { Regex("^Yazı: *(\\d{2,3}) *$").find(it.label)?.groupValues?.get(1)?.toIntOrNull() }
+                .firstOrNull { it in 20..120 && it % 10 == 0 }
+            if (sign != null && TrackingService.speedKmh > sign + 3) warn("limit", "Hız sınırı $sign, sınırı aşıyorsunuz")
+        }
+    }
+
+    private fun warn(key: String, message: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - (lastWarn[key] ?: -20_000L) < 15_000) return
+        lastWarn[key] = now
+        handler.post {
+            if (tone == null) tone = runCatching { ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 100) }.getOrNull()
+            tone?.startTone(ToneGenerator.TONE_PROP_BEEP2, 400)
+            if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("warnSpeak", true)) {
+                if (speech == null) speech = TextToSpeech(this) { s ->
+                    if (s == TextToSpeech.SUCCESS) { speech?.language = Locale("tr", "TR"); speech?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "w") }
+                } else speech?.speak(message, TextToSpeech.QUEUE_FLUSH, null, "w")
+            }
+            toast("⚠ $message")
+        }
+    }
     private val analyzer = Executors.newSingleThreadExecutor()
     private var detector: Detector? = null
 
@@ -243,6 +277,7 @@ class VideoActivity : ComponentActivity() {
                             val engine = detector ?: Detector(applicationContext).also { detector = it }
                             val result = engine.detect(frame, vision, signs)
                             found = result
+                            checkSigns(result)
                         } else {
                             found = emptyList()
                         }
@@ -410,6 +445,8 @@ class VideoActivity : ComponentActivity() {
         effect?.close()
         analyzer.execute { detector?.close() }
         analyzer.shutdown()
+        speech?.shutdown()
+        tone?.release()
         drawThread.quitSafely()
         super.onDestroy()
     }
