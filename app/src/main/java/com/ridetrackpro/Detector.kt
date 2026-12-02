@@ -47,7 +47,7 @@ class Detector(context: Context) {
         ObjectDetector.ObjectDetectorOptions.builder()
             .setBaseOptions(BaseOptions.builder().setModelAssetPath("model.tflite").build())
             .setRunningMode(RunningMode.IMAGE)
-            .setScoreThreshold(0.4f)
+            .setScoreThreshold(0.35f)
             .setMaxResults(15)
             .build()
     )
@@ -120,17 +120,37 @@ class Detector(context: Context) {
         }
     }.eachCount().maxByOrNull { it.value }?.key
 
+    private val recent = ArrayDeque<String>()
+
+    /** Kutuyu üç eşit bölüme ayırır; en parlak renkli bölgeye ve bölgenin yerine (üst=kırmızı, orta=sarı, alt=yeşil) bakar. */
     private fun light(image: Bitmap, b: RectF): String? {
-        val lit = samples(image, b, 0.9f).filter { it[1] > 0.5f && it[2] > 0.7f }.groupingBy { (h, _, _) ->
-            when {
-                h < 20 || h >= 330 -> "kırmızı"
-                h < 65 -> "sarı"
-                h < 200 -> "yeşil"
-                else -> "?"
+        val tall = b.height() > b.width() * 1.3f
+        val score = FloatArray(3)
+        val n = 24
+        for (i in 0 until n) for (j in 0 until n) {
+            val x = (b.left + b.width() * (i + 0.5f) / n).toInt()
+            val y = (b.top + b.height() * (j + 0.5f) / n).toInt()
+            if (x !in 0 until image.width || y !in 0 until image.height) continue
+            val hsv = FloatArray(3)
+            Color.colorToHSV(image.getPixel(x, y), hsv)
+            if (hsv[1] < 0.45f || hsv[2] < 0.75f) continue
+            val h = hsv[0]
+            val kind = when {
+                h < 22 || h >= 335 -> 0
+                h < 68 -> 1
+                h in 80f..190f -> 2
+                else -> continue
             }
-        }.eachCount()
-        val best = lit.maxByOrNull { it.value } ?: return null
-        return if (best.value >= 3 && best.key != "?") "${best.key} (emin değil)" else null
+            val slot = if (tall) (j * 3 / n).coerceAtMost(2) else (i * 3 / n).coerceAtMost(2)
+            // Renk ile yerin uyuşması güveni artırır
+            score[kind] += if (slot == kind) 1.5f else 1f
+        }
+        val best = score.indices.maxByOrNull { score[it] } ?: return null
+        val now = if (score[best] >= 4) listOf("KIRMIZI", "SARI", "YEŞİL")[best] else ""
+        recent.addLast(now)
+        if (recent.size > 5) recent.removeFirst()
+        val vote = recent.filter { it.isNotEmpty() }.groupingBy { it }.eachCount().maxByOrNull { it.value } ?: return null
+        return if (vote.value >= 3) "${vote.key.lowercase()} yanıyor (tahmin)" else null
     }
 
     fun close() {

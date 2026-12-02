@@ -343,7 +343,7 @@ class VideoActivity : ComponentActivity() {
         val big = base * 0.075f
         val little = base * 0.032f
         val pad = base * 0.03f
-        val margin = base * 0.08f
+        val margin = base * 0.012f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         // Kutu genişliği en uzun satıra göre ölçülür, yazı dışarı taşmaz
         paint.textSize = big

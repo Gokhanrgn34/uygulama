@@ -12,7 +12,9 @@ jobs:
       - name: Nesne tanıma modelini indir
         run: |
           mkdir -p app/src/main/assets
-          curl -fsSL -o app/src/main/assets/model.tflite https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite
+          B=https://storage.googleapis.com/mediapipe-models/object_detector
+          curl -fsSL -o app/src/main/assets/model.tflite $B/efficientdet_lite2/float32/1/efficientdet_lite2.tflite \
+            || curl -fsSL -o app/src/main/assets/model.tflite $B/efficientdet_lite0/int8/1/efficientdet_lite0.tflite
       - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
