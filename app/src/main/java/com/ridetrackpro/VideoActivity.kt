@@ -56,9 +56,16 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.min
+import kotlin.math.sqrt
+import android.content.ContentUris
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.net.Uri
 
 /** Kamera görüntüsünün sol üst köşesine sürüş bilgilerini yazarak video kaydeder. */
-class VideoActivity : ComponentActivity() {
+class VideoActivity : ComponentActivity(), SensorEventListener {
     private class Info(val speed: String, val distance: String, val small: List<String>)
 
     @Volatile private var found: List<Found> = emptyList()
@@ -66,6 +73,12 @@ class VideoActivity : ComponentActivity() {
     @Volatile private var vision = true
     @Volatile private var signs = true
     @Volatile private var eventUntil = 0L
+    @Volatile private var adasOn = true
+    private val adas = Adas()
+    private var wantRecording = false
+    private var lockThis = false
+    private var lastCrash = 0L
+    private val rotate = Runnable { recording?.stop() }
     private val lastWarn = HashMap<String, Long>()
     private var speech: TextToSpeech? = null
     private var tone: ToneGenerator? = null
@@ -83,9 +96,9 @@ class VideoActivity : ComponentActivity() {
         }
     }
 
-    private fun warn(key: String, message: String) {
+    private fun warn(key: String, message: String, cooldown: Long = 15_000) {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - (lastWarn[key] ?: -20_000L) < 15_000) return
+        if (now - (lastWarn[key] ?: -100_000L) < cooldown) return
         lastWarn[key] = now
         handler.post {
             if (tone == null) tone = runCatching { ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 100) }.getOrNull()
@@ -148,6 +161,12 @@ class VideoActivity : ComponentActivity() {
         val root = FrameLayout(this)
         preview = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }
         root.addView(preview)
+        preview.setOnClickListener {
+            if (wantRecording && getSharedPreferences("ui", MODE_PRIVATE).getBoolean("camDim", false)) {
+                dim(false)
+                handler.postDelayed({ if (wantRecording) dim(true) }, 5000)
+            }
+        }
         button = Button(this).apply {
             text = "KAYDI BAŞLAT"
             isEnabled = false
@@ -195,11 +214,21 @@ class VideoActivity : ComponentActivity() {
             setTextColor(Color.RED)
             setOnClickListener { saveIncident() }
         }
+        adasOn = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("adas", true)
+        val adasButton = Button(this).apply { text = if (adasOn) "ADAS: AÇIK" else "ADAS: KAPALI" }
+        adasButton.setOnClickListener {
+            adasOn = !adasOn
+            getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("adas", adasOn).apply()
+            found = emptyList()
+            adasButton.text = if (adasOn) "ADAS: AÇIK" else "ADAS: KAPALI"
+            if (adasOn && TrackingService.ride == null) toast("ADAS hız bilgisi için sürüş kaydı gerektirir. Sürüşü başlatın.")
+        }
         val menu = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.END
             addView(eye)
             addView(board)
+            addView(adasButton)
             addView(incident)
         }
         root.addView(menu, corner)
@@ -237,7 +266,7 @@ class VideoActivity : ComponentActivity() {
                 view.setSurfaceProvider(preview.surfaceProvider)
                 val recorder = Recorder.Builder()
                     .setAspectRatio(AspectRatio.RATIO_16_9)
-                    .setQualitySelector(QualitySelector.from(Quality.FHD, FallbackStrategy.lowerQualityOrHigherThan(Quality.FHD)))
+                    .setQualitySelector(QualitySelector.from(wantedQuality(), FallbackStrategy.lowerQualityOrHigherThan(wantedQuality())))
                     .build()
                 val video = VideoCapture.withOutput(recorder)
                 val overlay = OverlayEffect(
@@ -273,11 +302,27 @@ class VideoActivity : ComponentActivity() {
                     ).build()
                 analysis.setAnalyzer(analyzer) { frame ->
                     try {
-                        if (vision || signs) {
+                        val withAdas = adasOn
+                        if (vision || signs || withAdas) {
                             val engine = detector ?: Detector(applicationContext).also { detector = it }
-                            val result = engine.detect(frame, vision, signs)
-                            found = result
-                            checkSigns(result)
+                            val raw = engine.detect(frame, vision || withAdas, signs)
+                            var result = raw
+                            if (withAdas) {
+                                val ui = getSharedPreferences("ui", MODE_PRIVATE)
+                                val out = adas.process(
+                                    raw, TrackingService.speedKmh, ui.getInt("adasLevel", 2).coerceIn(1, 3),
+                                    ui.getBoolean("adasFcw", true), ui.getBoolean("adasFollow", true),
+                                    ui.getBoolean("adasPed", true), ui.getBoolean("adasDepart", true)
+                                )
+                                out.message?.let { warn(out.key!!, "⚠ " + it, if (out.key == "fcw") 4_000 else 15_000) }
+                                result = out.shown
+                            }
+                            // Nesne tanıma kapalıysa yalnızca levha, ışık, yazı ve ADAS hedefi çizilir
+                            found = if (vision) result else result.filter {
+                                it.label.startsWith("Yazı:") || it.label.startsWith("Trafik ışığı") ||
+                                    it.label == "DUR tabelası" || it.label.contains(" ~")
+                            }
+                            checkSigns(raw)
                         } else {
                             found = emptyList()
                         }
@@ -304,6 +349,7 @@ class VideoActivity : ComponentActivity() {
                 effect = overlay
                 capture = video
                 button.isEnabled = true
+                if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("camAuto", false) && !wantRecording) toggle()
             } catch (e: Exception) {
                 toast("Kamera açılamadı: ${e.message}")
             }
@@ -360,6 +406,7 @@ class VideoActivity : ComponentActivity() {
 
     private fun saveIncident() {
         eventUntil = android.os.SystemClock.elapsedRealtime() + 10_000
+        if (wantRecording) lockThis = true
         val image = preview.bitmap ?: return toast("Fotoğraf alınamadı")
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, "olay-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()))
@@ -374,6 +421,7 @@ class VideoActivity : ComponentActivity() {
     }
 
     private fun drawInfo(canvas: Canvas, base: Float) {
+        if (!getSharedPreferences("ui", MODE_PRIVATE).getBoolean("camStamp", true)) return
         val now = info
         val big = base * 0.075f
         val little = base * 0.032f
@@ -406,9 +454,35 @@ class VideoActivity : ComponentActivity() {
         }
     }
 
+    private fun wantedQuality() =
+        if (getSharedPreferences("ui", MODE_PRIVATE).getInt("camQuality", 1080) <= 720) Quality.HD else Quality.FHD
+
+    private fun dim(on: Boolean) {
+        val params = window.attributes
+        params.screenBrightness = if (on) 0.03f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = params
+    }
+
     private fun toggle() {
-        recording?.let { it.stop(); recording = null; return }
-        val video = capture ?: return
+        if (wantRecording) { stopRecording(); return }
+        wantRecording = true
+        if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("camDim", false)) dim(true)
+        startSegment()
+    }
+
+    private fun stopRecording() {
+        wantRecording = false
+        handler.removeCallbacks(rotate)
+        recording?.stop()
+        if (recording == null) button.text = "KAYDI BAŞLAT"
+        dim(false)
+    }
+
+    /** Döngüsel kayıtta her parça bitince Finalize olayı bir sonrakini başlatır (arada kısa boşluk olur). */
+    private fun startSegment() {
+        val video = capture ?: run { wantRecording = false; return }
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        lockThis = false
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, "ridetrack-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()))
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
@@ -418,26 +492,90 @@ class VideoActivity : ComponentActivity() {
             .setContentValues(values).build()
         try {
             var pending = video.output.prepareRecording(this, options)
-            if (granted(Manifest.permission.RECORD_AUDIO)) pending = pending.withAudioEnabled()
+            if (granted(Manifest.permission.RECORD_AUDIO) && ui.getBoolean("camAudio", true)) pending = pending.withAudioEnabled()
             recording = pending.start(ContextCompat.getMainExecutor(this)) { event ->
                 if (event is VideoRecordEvent.Finalize) {
                     recording = null
-                    button.text = "KAYDI BAŞLAT"
-                    toast(if (event.hasError()) "Video kaydında hata (${event.error})" else "Video galeriye kaydedildi")
+                    val uri = event.outputResults.outputUri
+                    if (lockThis && uri != Uri.EMPTY) lockClip(uri)
+                    when {
+                        event.hasError() -> {
+                            wantRecording = false
+                            handler.removeCallbacks(rotate)
+                            dim(false)
+                            button.text = "KAYDI BAŞLAT"
+                            toast("Video kaydında hata (${event.error})")
+                        }
+                        wantRecording -> { trimOldClips(); startSegment() }
+                        else -> { button.text = "KAYDI BAŞLAT"; toast("Video galeriye kaydedildi") }
+                    }
                 }
             }
             button.text = "KAYDI BİTİR"
+            if (ui.getBoolean("camLoop", false)) handler.postDelayed(rotate, ui.getInt("camSeg", 5) * 60_000L)
         } catch (e: SecurityException) {
+            wantRecording = false
             toast("İzin eksik: ${e.message}")
         }
     }
 
-    override fun onResume() { super.onResume(); handler.post(refresh) }
+    /** Kilitli klip "kilit-" adını alır; döngüsel silme yalnızca "ridetrack-" adlılara dokunur. */
+    private fun lockClip(uri: Uri) {
+        runCatching {
+            val v = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, "kilit-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".mp4")
+            }
+            contentResolver.update(uri, v, null, null)
+        }
+    }
+
+    private fun trimOldClips() {
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        if (!ui.getBoolean("camLoop", false)) return
+        val keep = ui.getInt("camMax", 12)
+        Thread {
+            runCatching {
+                val ids = mutableListOf<Long>()
+                contentResolver.query(
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Video.Media._ID),
+                    "${MediaStore.Video.Media.DISPLAY_NAME} LIKE ?", arrayOf("ridetrack-%"),
+                    "${MediaStore.Video.Media.DATE_ADDED} ASC"
+                )?.use { c -> while (c.moveToNext()) ids.add(c.getLong(0)) }
+                for (i in 0 until ids.size - keep) {
+                    contentResolver.delete(ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, ids[i]), null, null)
+                }
+            }
+        }.start()
+    }
+
+    override fun onSensorChanged(e: SensorEvent) {
+        val level = getSharedPreferences("ui", MODE_PRIVATE).getInt("gsens", 2)
+        if (level == 0 || !wantRecording) return
+        val limit = when (level) { 1 -> 30f; 3 -> 15f; else -> 22f }
+        val force = sqrt(e.values[0] * e.values[0] + e.values[1] * e.values[1] + e.values[2] * e.values[2])
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (force > limit && now - lastCrash > 30_000) {
+            lastCrash = now
+            warn("crash", "Darbe algılandı, klip kilitlendi", 1000)
+            saveIncident()
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    override fun onResume() {
+        super.onResume()
+        handler.post(refresh)
+        val sensors = getSystemService(SensorManager::class.java)
+        sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)?.let {
+            sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+        }
+    }
 
     override fun onPause() {
         handler.removeCallbacks(refresh)
-        recording?.stop()
-        recording = null
+        getSystemService(SensorManager::class.java).unregisterListener(this)
+        stopRecording()
         super.onPause()
     }
 

@@ -1268,6 +1268,25 @@ class MainActivity : Activity(), SensorEventListener {
         toggle("Titreşim", "vibrate", true)
         toggle("Hız aşıldıkça uyarmaya devam et", "repeat", true)
         item("Park alarmı kur", "") { parkAlarm() }
+        section("OTO KAMERA")
+        toggle("Döngüsel kayıt: parçalara böl, eski parçaları otomatik sil", "camLoop", false)
+        item("Parça uzunluğu", "${ui.getInt("camSeg", 5)} dk") { choose("Parça uzunluğu (dk)", arrayOf("1", "3", "5", "10"), intArrayOf(1, 3, 5, 10), "camSeg") }
+        item("Saklanacak parça sayısı", "${ui.getInt("camMax", 12)}") { choose("Saklanacak parça sayısı", arrayOf("5", "12", "24", "48"), intArrayOf(5, 12, 24, 48), "camMax") }
+        toggle("Ses kaydet", "camAudio", true)
+        item("Çözünürlük", "${ui.getInt("camQuality", 1080)}p (kamera ekranı yeniden açılınca)") { choose("Çözünürlük", arrayOf("720p", "1080p"), intArrayOf(720, 1080), "camQuality") }
+        toggle("Kamera açılınca kaydı otomatik başlat", "camAuto", false)
+        toggle("Kayıt sırasında ekranı karart (dokununca 5 sn açılır)", "camDim", false)
+        toggle("Videoya hız, mesafe ve saat bilgisini yaz", "camStamp", true)
+        val crash = arrayOf("Kapalı", "Düşük (çok sert darbe)", "Orta", "Yüksek (hafif darbe)")
+        item("Darbe algılama (kayıt sırasında klibi kilitler)", crash[ui.getInt("gsens", 2).coerceIn(0, 3)]) { choose("Darbe algılama", crash, intArrayOf(0, 1, 2, 3), "gsens") }
+        section("ADAS")
+        toggle("ADAS açık (video ekranının sağ üstünden de değişir)", "adas", true)
+        val levels = arrayOf("Düşük", "Orta", "Yüksek")
+        item("ADAS hassasiyeti", levels[ui.getInt("adasLevel", 2).coerceIn(1, 3) - 1]) { choose("ADAS hassasiyeti", levels, intArrayOf(1, 2, 3), "adasLevel") }
+        toggle("İleri çarpışma riski uyarısı", "adasFcw", true)
+        toggle("Takip mesafesi uyarısı", "adasFollow", true)
+        toggle("Yaya uyarısı", "adasPed", true)
+        toggle("Öndeki araç hareket etti uyarısı", "adasDepart", true)
         section("LEVHA VE IŞIK UYARILARI")
         page.addView(text("Kamera ekranında nesne tanıma açıkken çalışır. Tanıma hatalı olabilir; trafik kurallarına kendiniz uyun.", 11f, "#8A8F99").apply { gravity = Gravity.START }, spaced(4))
         toggle("Uyarıları aç (ana şalter)", "signWarn", true)
@@ -1300,6 +1319,14 @@ class MainActivity : Activity(), SensorEventListener {
     private fun openStore() {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$packageName"))) }
             .onFailure { Toast.makeText(this, "Mağaza açılamadı", Toast.LENGTH_LONG).show() }
+    }
+
+    private fun choose(title: String, labels: Array<String>, values: IntArray, key: String) {
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        AlertDialog.Builder(this).setTitle(title).setItems(labels) { _, i ->
+            ui.edit().putInt(key, values[i]).apply()
+            showSettings()
+        }.show()
     }
 
     private fun showThemes() {
