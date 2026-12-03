@@ -9,8 +9,8 @@ android {
         applicationId = "com.ridetrackpro"
         minSdk = 26
         targetSdk = 35
-        versionCode = 25
-        versionName = "2.5"
+        versionCode = 26
+        versionName = "2.6"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -19,6 +19,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("org.osmdroid:osmdroid-android:6.1.20")
     implementation("androidx.activity:activity-ktx:1.9.3")

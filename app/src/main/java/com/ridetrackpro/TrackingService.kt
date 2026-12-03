@@ -160,6 +160,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         val r = ride ?: return
         accuracy = location.accuracy
         fixAt = SystemClock.elapsedRealtime()
+        if (location.accuracy <= 30f) Navigator.onLocation(this, location.latitude, location.longitude, location.speed)
         if (paused || location.accuracy > 30f) return
         if (!barometer && location.hasAltitude()) height(location.altitude, 0.1, 8.0)
         speedKmh = if (location.hasSpeed() && location.speed > 0.7f) location.speed * 3.6 else 0.0
@@ -290,6 +291,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
     override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
 
     private fun finish() {
+        Navigator.stop()
         ride?.let { Store.save(this, it) }
         ride = null
         stopSelf()
@@ -297,6 +299,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
 
     override fun onDestroy() {
         handler.removeCallbacks(tick)
+        Navigator.stop()
         tone?.release()
         voice?.shutdown()
         voice = null

@@ -1,6 +1,6 @@
 # Scooter GPS Navigasyon ve Anlık Hareket Kayıtları - Gizlilik Politikası
 
-Son güncelleme: 29 Kasım 2026 — Geliştirici: Gökhan Ergün (Gökhanrgn)
+Son güncelleme: 3 Aralık 2026 — Geliştirici: Gökhan Ergün (Gökhanrgn)
 
 ## Telefonda saklanan veriler
 Sürüş kayıtları (konum, zaman, hız, rakım), adresler, araç bilgisi, ayarlar ve girdiyseniz yapay zekâ anahtarı cihazınızda saklanır. Geliştiricinin sunucusu yoktur; veriler geliştiriciye gönderilmez. Android yedeklemeniz açıksa uygulama verileri Google hesabınıza yedeklenebilir.
@@ -13,6 +13,8 @@ Yalnızca video ekranında kullanılır. Video ve olay fotoğrafları galerinize
 
 ## Üçüncü taraf hizmetler
 - OpenStreetMap: harita görüntülemek için görüntülenen bölge istenir.
+- FOSSGIS rota sunucusu (valhalla1.openstreetmap.de): rota istediğinizde veya rotadan çıktığınızda konumunuz ve hedefiniz gönderilir.
+- OpenStreetMap Nominatim: adres aradığınızda yazdığınız metin gönderilir.
 - Android adres servisi (çoğu cihazda Google): başlangıç ve bitiş koordinatları adrese çevrilir.
 - Open-Meteo: hava durumuna dokunduğunuzda yaklaşık konum gönderilir.
 - Google Gemini (isteğe bağlı, 18+): sorunuz ve son 15 sürüşün tarih ve sayıları gönderilir; ücretsiz katmanda Google bunları ürün geliştirmede kullanabilir.

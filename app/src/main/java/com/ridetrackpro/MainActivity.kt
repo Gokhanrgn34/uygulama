@@ -92,6 +92,7 @@ class MainActivity : Activity(), SensorEventListener {
     private var parkDialog: AlertDialog? = null
     private var liveLine: Polyline? = null
     private var liveMarker: Marker? = null
+    private var navLine: Polyline? = null
     private var exportStart = 0L
     private val refresh = object : Runnable {
         override fun run() { update(); handler.postDelayed(this, 1000) }
@@ -262,6 +263,7 @@ class MainActivity : Activity(), SensorEventListener {
         compass = null
         liveLine = null
         liveMarker = null
+        navLine = null
         gauge = null
         content.removeAllViews()
         view.alpha = 0f
@@ -305,10 +307,17 @@ class MainActivity : Activity(), SensorEventListener {
                 .setPositiveButton("Google'da yol tarifi") { _, _ ->
                     openMaps("https://www.google.com/maps/dir/?api=1&destination=${target.first},${target.second}")
                 }
-                .setNeutralButton("Hedefi sil") { _, _ -> Destination.clear(this); showRide() }
+                .setNeutralButton("Hedefi sil") { _, _ -> Navigator.stop(); Destination.clear(this); showRide() }
                 .setNegativeButton("Vazgeç", null).show()
         }
+        val nav = row()
+        nav.addView(button("ADRES ARA", "#15171C") { searchPlace() }
+            .apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
+        nav.addView(button("NAVİGASYON", "#2F6FE0") { navigationMenu() }
+            .apply { setPadding(0, dp(10), 0, dp(10)); textSize = 12f }, cell())
+        page.addView(nav)
         val stage = FrameLayout(this)
+        var path: Polyline? = null
         var live: MapView? = null
         var track: Polyline? = null
         var dot: Marker? = null
@@ -325,11 +334,14 @@ class MainActivity : Activity(), SensorEventListener {
             m.overlays.add(MapEventsOverlay(object : MapEventsReceiver {
                 override fun singleTapConfirmedHelper(p: GeoPoint) = false
                 override fun longPressHelper(p: GeoPoint): Boolean {
+                    Navigator.stop()
                     Destination.set(this@MainActivity, p.latitude, p.longitude)
                     showRide()
                     return true
                 }
             }))
+            path = routeLine().apply { outlinePaint.color = Color.parseColor("#8B5CF6"); outlinePaint.strokeWidth = dp(7).toFloat() }
+            m.overlays.add(path)
             m.overlays.add(track)
             m.overlays.add(dot)
             stage.addView(m)
@@ -403,6 +415,7 @@ class MainActivity : Activity(), SensorEventListener {
         map = live
         liveLine = track
         liveMarker = dot
+        navLine = path
         live?.onResume()
         update()
     }
@@ -447,6 +460,79 @@ class MainActivity : Activity(), SensorEventListener {
                 }
             }
         }.start()
+    }
+
+    private fun searchPlace() = ask("Nereye?", "", InputType.TYPE_CLASS_TEXT, "Ara") { query ->
+        if (query.isBlank()) return@ask
+        Toast.makeText(this, "Aranıyor…", Toast.LENGTH_SHORT).show()
+        Thread {
+            val result = runCatching { NavApi.search(query) }
+            handler.post {
+                if (isFinishing || isDestroyed) return@post
+                val places = result.getOrNull()
+                if (places.isNullOrEmpty()) {
+                    Toast.makeText(this, if (places == null) "Arama yapılamadı. İnterneti kontrol edin." else "Sonuç bulunamadı", Toast.LENGTH_LONG).show()
+                    return@post
+                }
+                AlertDialog.Builder(this).setTitle("Sonuçlar (© OpenStreetMap)")
+                    .setItems(places.map { it.name }.toTypedArray()) { _, i ->
+                        Navigator.stop()
+                        Destination.set(this, places[i].lat, places[i].lon)
+                        getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("map", true).apply()
+                        showRide()
+                        navigationMenu()
+                    }.show()
+            }
+        }.start()
+    }
+
+    private fun navigationMenu() {
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        val noTolls = ui.getBoolean("noTolls", false)
+        val mute = ui.getBoolean("navMute", false)
+        val items = arrayOf(
+            "Rota oluştur ve başlat",
+            "Araç tipi: ${NavApi.modeNames[Navigator.mode(this).coerceIn(0, NavApi.modeNames.size - 1)]}",
+            "Ücretli yollardan kaçın: ${if (noTolls) "Açık" else "Kapalı"}",
+            "Sesli tarif: ${if (mute) "Kapalı" else "Açık"}",
+            "Navigasyonu durdur"
+        )
+        AlertDialog.Builder(this).setTitle("Navigasyon").setItems(items) { _, i ->
+            when (i) {
+                0 -> findRoute()
+                1 -> AlertDialog.Builder(this).setTitle("Araç tipi").setItems(NavApi.modeNames) { _, m ->
+                    ui.edit().putInt("navMode", m).apply()
+                    navigationMenu()
+                }.show()
+                2 -> { ui.edit().putBoolean("noTolls", !noTolls).apply(); navigationMenu() }
+                3 -> { ui.edit().putBoolean("navMute", !mute).apply(); navigationMenu() }
+                else -> Navigator.stop()
+            }
+        }.show()
+    }
+
+    private fun findRoute() {
+        fun tell(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
+        val target = Destination.get(this) ?: return tell("Önce adres arayın veya haritaya uzun basın")
+        if (!granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            onStartPressed()
+            return
+        }
+        val here = lastPlace() ?: return tell("Konum henüz bulunamadı. Açık havada biraz bekleyin.")
+        tell("Rota hesaplanıyor…")
+        Navigator.routes(this, NavMath.P(here.latitude, here.longitude), NavMath.P(target.first, target.second)) { result ->
+            if (isFinishing || isDestroyed || Destination.get(this) != target) return@routes
+            val list = result.getOrNull() ?: return@routes tell("Rota alınamadı: ${result.exceptionOrNull()?.message}")
+            val labels = list.map { "${it.minutes} dk • ${number(it.km, 1)} km" }.toTypedArray()
+            AlertDialog.Builder(this).setTitle("Rota seçin (trafik hesaba katılmaz)").setItems(labels) { _, i ->
+                // Navigasyon konumu sürüş kaydı servisinden alır
+                if (TrackingService.ride == null) onStartPressed()
+                handler.postDelayed({
+                    if (TrackingService.ride != null) Navigator.start(this, list[i])
+                    else tell("Navigasyon için sürüş başlatılamadı")
+                }, 1000)
+            }.show()
+        }
     }
 
     private fun newMap() = MapView(this).apply {
@@ -509,8 +595,12 @@ class MainActivity : Activity(), SensorEventListener {
             }
             m.invalidate()
         }
+        val shown = Navigator.route?.points?.map { GeoPoint(it.lat, it.lon) } ?: emptyList()
+        navLine?.let { if (it.actualPoints.size != shown.size || it.actualPoints.firstOrNull() != shown.firstOrNull()) { it.setPoints(shown); map?.invalidate() } }
+        if (Navigator.banner.isNotEmpty()) mini.append("\n" + Navigator.banner.substringBefore('\n'))
         val target = Destination.guide(this)
         way?.text = when {
+            Navigator.banner.isNotEmpty() -> Navigator.banner
             Destination.get(this) == null -> if (getSharedPreferences("ui", MODE_PRIVATE).getBoolean("map", false)) "Hedef için haritaya uzun basın" else ""
             target == null -> "Hedef seçildi • yön için sürüşü başlatın"
             target.first == null -> "Hedefe ${Destination.distanceText(target.second)} (kuş uçuşu) • yön için hareket edin"
@@ -883,10 +973,10 @@ class MainActivity : Activity(), SensorEventListener {
     private fun titleOf(r: Ride) =
         (if (r.favorite) "★ " else "") + if (r.name.isEmpty()) dateOf(r) else "${r.name}\n${dateOf(r)}"
 
-    private fun ask(title: String, value: String, type: Int, done: (String) -> Unit) {
+    private fun ask(title: String, value: String, type: Int, ok: String = "Kaydet", done: (String) -> Unit) {
         val input = EditText(this).apply { inputType = type; setText(value); setSingleLine() }
         AlertDialog.Builder(this).setTitle(title).setView(input)
-            .setPositiveButton("Kaydet") { _, _ -> done(input.text.toString().trim()) }
+            .setPositiveButton(ok) { _, _ -> done(input.text.toString().trim()) }
             .setNegativeButton("Vazgeç", null).show()
     }
 
