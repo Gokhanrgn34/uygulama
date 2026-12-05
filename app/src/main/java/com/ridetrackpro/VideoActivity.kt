@@ -75,6 +75,8 @@ class VideoActivity : ComponentActivity(), SensorEventListener {
     @Volatile private var eventUntil = 0L
     @Volatile private var adasOn = true
     private val adas = Adas()
+    private val lane = Lane()
+    @Volatile private var laneOut: Lane.Out? = null
     private var wantRecording = false
     private var lockThis = false
     private var lastCrash = 0L
@@ -209,11 +211,7 @@ class VideoActivity : ComponentActivity(), SensorEventListener {
             found = emptyList()
             board.text = if (signs) "LEVHA/IŞIK: AÇIK" else "LEVHA/IŞIK: KAPALI"
         }
-        val incident = Button(this).apply {
-            text = "OLAY ANI"
-            setTextColor(Color.RED)
-            setOnClickListener { saveIncident() }
-        }
+        val adasSettings = Button(this).apply { text = "ADAS AYAR"; setOnClickListener { adasDialog() } }
         adasOn = getSharedPreferences("ui", MODE_PRIVATE).getBoolean("adas", true)
         val adasButton = Button(this).apply { text = if (adasOn) "ADAS: AÇIK" else "ADAS: KAPALI" }
         adasButton.setOnClickListener {
@@ -229,7 +227,7 @@ class VideoActivity : ComponentActivity(), SensorEventListener {
             addView(eye)
             addView(board)
             addView(adasButton)
-            addView(incident)
+            addView(adasSettings)
         }
         root.addView(menu, corner)
         setContentView(root)
@@ -286,6 +284,7 @@ class VideoActivity : ComponentActivity(), SensorEventListener {
                     matrix.postTranslate(crop.exactCenterX(), crop.exactCenterY())
                     canvas.setMatrix(matrix)
                     drawFound(canvas, width, height)
+                    drawLane(canvas, width, height)
                     drawArrow(canvas, width, height)
                     drawInfo(canvas, min(width, height))
                     true
@@ -309,13 +308,25 @@ class VideoActivity : ComponentActivity(), SensorEventListener {
                             var result = raw
                             if (withAdas) {
                                 val ui = getSharedPreferences("ui", MODE_PRIVATE)
+                val level = ui.getInt("adasLevel", 2).coerceIn(1, 3)
                                 val out = adas.process(
-                                    raw, TrackingService.speedKmh, ui.getInt("adasLevel", 2).coerceIn(1, 3),
-                                    ui.getBoolean("adasFcw", true), ui.getBoolean("adasFollow", true),
-                                    ui.getBoolean("adasPed", true), ui.getBoolean("adasDepart", true)
+                                    raw, TrackingService.speedKmh,
+                                    Adas.Cfg(
+                                        level, ui.getBoolean("adasFcw", true), ui.getBoolean("adasFollow", true),
+                                        ui.getBoolean("adasPed", true), ui.getBoolean("adasCross", true),
+                                        ui.getBoolean("adasStop", true), ui.getBoolean("adasDepart", true),
+                                        ui.getBoolean("adasDist", true), ui.getInt("adasCal", 100) / 100f
+                                    )
                                 )
-                                out.message?.let { warn(out.key!!, "⚠ " + it, if (out.key == "fcw") 4_000 else 15_000) }
+                                out.message?.let {
+                                    warn(out.key!!, it, when (out.key) { "fcw", "stop" -> 4_000L; "cross" -> 6_000L; else -> 15_000L })
+                                }
                                 result = out.shown
+                                if (ui.getBoolean("adasLane", false)) {
+                                    val lo = lane.process(engine.lastFrame, TrackingService.speedKmh, level, ui.getInt("laneHorizon", 45) / 100f)
+                                    laneOut = lo
+                                    lo.message?.let { warn("lane", it, 6_000) }
+                                } else laneOut = null
                             }
                             // Nesne tanıma kapalıysa yalnızca levha, ışık, yazı ve ADAS hedefi çizilir
                             found = if (vision) result else result.filter {
@@ -354,6 +365,51 @@ class VideoActivity : ComponentActivity(), SensorEventListener {
                 toast("Kamera açılamadı: ${e.message}")
             }
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun drawLane(canvas: Canvas, width: Float, height: Float) {
+        val o = laneOut ?: return
+        if (!adasOn) return
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = width * 0.008f; strokeCap = Paint.Cap.ROUND }
+        fun line(x: Float?, s: Int) {
+            if (x == null) return
+            paint.color = if (o.side == s) Color.RED else Color.argb(200, 80, 220, 120)
+            canvas.drawLine(x * width, height * 0.95f, o.top(x) * width, o.topY() * height, paint)
+        }
+        line(o.left, -1)
+        line(o.right, 1)
+    }
+
+    /** Video ekranından ADAS ayarları. */
+    private fun adasDialog() {
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        val keys = arrayOf("adasFcw", "adasStop", "adasCross", "adasPed", "adasFollow", "adasDepart", "adasLane", "adasDist", "warnSpeak")
+        val defaults = booleanArrayOf(true, true, true, true, true, true, false, true, true)
+        val names = arrayOf(
+            "Çarpışma riski", "Öndeki araç aniden durdu", "Yaya önünden geçiyor", "Yaya önünüzde (yakın)",
+            "Takip mesafesi", "Öndeki araç hareket etti", "Şerit takibi (deneysel)", "Mesafeleri göster ve söyle", "Sesli uyarı (Türkçe)"
+        )
+        val state = BooleanArray(keys.size) { ui.getBoolean(keys[it], defaults[it]) }
+        AlertDialog.Builder(this)
+            .setTitle("ADAS ayarları")
+            .setMultiChoiceItems(names, state) { _, i, on -> state[i] = on }
+            .setPositiveButton("Kaydet") { _, _ ->
+                val e = ui.edit()
+                keys.forEachIndexed { i, k -> e.putBoolean(k, state[i]) }
+                e.apply()
+            }
+            .setNeutralButton("Hassasiyet") { _, _ ->
+                val levels = arrayOf("Düşük", "Orta", "Yüksek")
+                val e = ui.edit()
+                keys.forEachIndexed { i, k -> e.putBoolean(k, state[i]) }
+                e.apply()
+                AlertDialog.Builder(this).setTitle("Hassasiyet")
+                    .setSingleChoiceItems(levels, ui.getInt("adasLevel", 2).coerceIn(1, 3) - 1) { d, i ->
+                        ui.edit().putInt("adasLevel", i + 1).apply(); d.dismiss()
+                    }.show()
+            }
+            .setNegativeButton("İptal", null)
+            .show()
     }
 
     private fun drawFound(canvas: Canvas, width: Float, height: Float) {

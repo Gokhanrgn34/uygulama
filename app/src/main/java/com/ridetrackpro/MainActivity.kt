@@ -119,6 +119,8 @@ class MainActivity : Activity(), SensorEventListener {
             TextClock(this).apply { format24Hour = "HH:mm"; format12Hour = "HH:mm"; textSize = 18f; gravity = Gravity.CENTER; setTextColor(Theme.color("#FFFFFF")) }
         } else text("SCOOTER GPS", 14f, "#8A8F99")
         bar.addView(middle, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        speedTop = text("", 15f, "#3E8BFF")
+        bar.addView(speedTop, gap())
         bar.addView(icon("⋮") { showSettings() })
         root.addView(bar)
         content = FrameLayout(this)
@@ -219,6 +221,9 @@ class MainActivity : Activity(), SensorEventListener {
         watchSatellites()
         val sensors = getSystemService(SensorManager::class.java)
         sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let {
+            sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+        }
+        (sensors.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER))?.let {
             sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
         }
     }
@@ -364,7 +369,7 @@ class MainActivity : Activity(), SensorEventListener {
         }
         page.addView(line)
         val second = row()
-        val more = listOf("RAKIM (m)", "EĞİM", "SARSINTI").map { title ->
+        val more = listOf("RAKIM (m)", "EĞİM", "SARSINTI", "YATIŞ").map { title ->
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 background = card("#15171C")
@@ -408,6 +413,7 @@ class MainActivity : Activity(), SensorEventListener {
     }
 
     override fun onSensorChanged(event: SensorEvent) {
+        if (event.sensor.type == Sensor.TYPE_GRAVITY || event.sensor.type == Sensor.TYPE_ACCELEROMETER) { Tilt.feed(event.values); return }
         val view = compass ?: return
         val matrix = FloatArray(9)
         val angles = FloatArray(3)
@@ -482,8 +488,11 @@ class MainActivity : Activity(), SensorEventListener {
     private fun duration(s: Long) = String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
     private fun number(v: Double, digits: Int) = String.format(Locale.US, "%.${digits}f", v)
 
+    private var speedTop: TextView? = null
+
     private fun update() {
         val r = TrackingService.ride
+        speedTop?.text = if (r != null && SystemClock.elapsedRealtime() - TrackingService.fixAt <= 5000) "${TrackingService.speedKmh.toInt()} km/sa" else ""
         mini.text = if (r == null) "Kayıt yok" else
             "${TrackingService.speedKmh.toInt()} km/sa\n${number(r.meters / 1000, 2)} km\n${duration(r.seconds)}"
         val g = gauge ?: return
@@ -517,7 +526,9 @@ class MainActivity : Activity(), SensorEventListener {
             else -> "${Destination.arrow(target.first!!)}  Hedefe ${Destination.distanceText(target.second)} (kuş uçuşu)"
         }
         extras[0].text = TrackingService.altitude?.let { number(it, 0) } ?: "–"
-        extras[1].text = TrackingService.slope?.let { "%" + number(it, 0) } ?: "–"
+        val tui = getSharedPreferences("ui", MODE_PRIVATE)
+        (Tilt.slope(tui) ?: TrackingService.slope)?.let { extras[1].text = "%" + number(it, 0) } ?: run { extras[1].text = "–" }
+        extras[3].text = Tilt.lean(tui)?.let { "${Math.abs(it).toInt()}° " + if (it >= 0) "SAĞ" else "SOL" } ?: "–"
         extras[2].text = r?.jolts?.toString() ?: "–"
         startButton?.text = when {
             r == null -> "BAŞLAT"
@@ -1287,6 +1298,26 @@ class MainActivity : Activity(), SensorEventListener {
         toggle("Takip mesafesi uyarısı", "adasFollow", true)
         toggle("Yaya uyarısı", "adasPed", true)
         toggle("Öndeki araç hareket etti uyarısı", "adasDepart", true)
+        toggle("Yaya önünden geçerken uyar", "adasCross", true)
+        toggle("Öndeki araç aniden durunca uyar", "adasStop", true)
+        toggle("Mesafeleri ekranda göster ve sesli söyle", "adasDist", true)
+        toggle("Şerit takip uyarısı (deneysel, çizgili yollarda)", "adasLane", false)
+        val horizon = intArrayOf(35, 40, 45, 50, 55)
+        item("Şerit ufuk çizgisi yüksekliği", "%${ui.getInt("laneHorizon", 45)} (kamera ekranında yeşil çizgiler yola uymuyorsa değiştirin)") {
+            choose("Ufuk çizgisi yüksekliği", Array(5) { "%${horizon[it]}" }, horizon, "laneHorizon")
+        }
+        val cal = intArrayOf(70, 85, 100, 115, 130)
+        item("Mesafe düzeltmesi", "%${ui.getInt("adasCal", 100)} (gösterilen metre gerçekten uzunsa azaltın)") {
+            choose("Mesafe düzeltmesi", Array(5) { "%${cal[it]}" }, cal, "adasCal")
+        }
+        toggle("Sesli uyarılar (Türkçe)", "warnSpeak", true)
+        section("GPS VE SENSÖRLER")
+        toggle("GPS konum ve hız yumuşatma (daha kararlı)", "gpsSmooth", true)
+        toggle("Telefon sensöründen eğim ve yatış", "tiltOn", true)
+        item("Eğim ve yatışı sıfırla", if (ui.getBoolean("tiltSet", false)) "Kalibre edildi" else "Telefon araca takılı, araç düz ve dik dururken basın") {
+            Toast.makeText(this, if (Tilt.calibrate(ui)) "Sıfırlandı" else "Sensör verisi yok", Toast.LENGTH_SHORT).show()
+            showSettings()
+        }
         section("LEVHA VE IŞIK UYARILARI")
         page.addView(text("Kamera ekranında nesne tanıma açıkken çalışır. Tanıma hatalı olabilir; trafik kurallarına kendiniz uyun.", 11f, "#8A8F99").apply { gravity = Gravity.START }, spaced(4))
         toggle("Uyarıları aç (ana şalter)", "signWarn", true)

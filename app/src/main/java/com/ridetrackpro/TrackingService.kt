@@ -96,6 +96,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
             PAUSE -> {
                 paused = !paused
                 last = null
+                kVar = -1f
                 speedKmh = 0.0
                 smooth = null
                 baseAltitude = null
@@ -156,13 +157,46 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         handler.postDelayed(tick, 1000)
     }
 
-    override fun onLocationChanged(location: Location) {
+    private var kLat = 0.0
+    private var kLon = 0.0
+    private var kVar = -1f
+    private var kAt = 0L
+
+    /** Konumu doğruluğuna göre ağırlıklandırarak yumuşatır (Kalman); kapatılabilir. */
+    private fun filtered(l: Location): Location {
+        if (!getSharedPreferences("ui", MODE_PRIVATE).getBoolean("gpsSmooth", true)) return l
+        val acc = maxOf(l.accuracy, 3f)
+        val at = l.elapsedRealtimeNanos
+        if (kVar < 0) { kLat = l.latitude; kLon = l.longitude; kVar = acc * acc }
+        else {
+            val dt = ((at - kAt) / 1e9).toFloat().coerceIn(0f, 10f)
+            kVar += dt * 3f * 3f
+            val k = kVar / (kVar + acc * acc)
+            kLat += k * (l.latitude - kLat)
+            kLon += k * (l.longitude - kLon)
+            kVar = (1 - k) * kVar
+        }
+        kAt = at
+        return Location(l).apply { latitude = kLat; longitude = kLon }
+    }
+
+    override fun onLocationChanged(incoming: Location) {
         val r = ride ?: return
+        val location = filtered(incoming)
         accuracy = location.accuracy
         fixAt = SystemClock.elapsedRealtime()
-        if (paused || location.accuracy > 30f) return
+        if (paused || location.accuracy > 25f) return
         if (!barometer && location.hasAltitude()) height(location.altitude, 0.1, 8.0)
-        speedKmh = if (location.hasSpeed() && location.speed > 0.7f) location.speed * 3.6 else 0.0
+        // Doppler hızı kullanılır; belirsizse önceki değer korunur, durunca titreme sıfırlanır
+        val uncertain = location.hasSpeedAccuracy() && location.speedAccuracyMetersPerSecond > 3f
+        if (!uncertain) {
+            val target = if (location.hasSpeed() && location.speed > 0.7f) location.speed * 3.6 else 0.0
+            speedKmh = when {
+                target == 0.0 -> (speedKmh * 0.4).let { if (it < 1.0) 0.0 else it }
+                speedKmh == 0.0 -> target
+                else -> speedKmh * 0.4 + target * 0.6
+            }
+        }
         warnIfFast()
         checkBraking(r, location)
         if (speedKmh > 3 && location.hasBearing()) bearing = location.bearing
@@ -175,7 +209,7 @@ class TrackingService : Service(), LocationListener, SensorEventListener {
         val d = previous.distanceTo(location)
         val dt = (location.elapsedRealtimeNanos - previous.elapsedRealtimeNanos) / 1e9
         // GPS sıçramalarını ve dururken oluşan titremeyi ele
-        if (d < 4f || dt <= 0 || d / dt > 40) return
+        if (d < 4f || dt <= 0 || d / dt > 40 || speedKmh == 0.0) return
         r.meters += d
         movedAt = SystemClock.elapsedRealtime()
         askedStill = false

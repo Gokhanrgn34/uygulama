@@ -55,11 +55,14 @@ class Detector(context: Context) {
     private var texts: List<Found> = emptyList()
     private var readAt = 0L
 
+    @Volatile var lastFrame: Bitmap? = null
+
     fun detect(frame: ImageProxy, wantObjects: Boolean, wantSigns: Boolean): List<Found> {
         val full = frame.toBitmap()
         val crop = frame.cropRect
         val turn = Matrix().apply { postRotate(frame.imageInfo.rotationDegrees.toFloat()) }
         val upright = Bitmap.createBitmap(full, crop.left, crop.top, crop.width(), crop.height(), turn, true)
+        lastFrame = upright
         val width = upright.width.toFloat()
         val height = upright.height.toFloat()
         val vehicleBoxes = mutableListOf<RectF>()
