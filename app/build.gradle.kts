@@ -3,10 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 android {
-    namespace = "com.gokhanrgn.atolye"
+    namespace = "com.gokhanrgn.yonetici"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.gokhanrgn.atolye"
+        applicationId = "com.gokhanrgn.yonetici"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
